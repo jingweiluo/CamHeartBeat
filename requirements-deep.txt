@@ -2,3 +2,7 @@ open-rppg
 setuptools<81
 opencv-python
 numpy
+torch
+h5py
+onnxruntime
+scipy

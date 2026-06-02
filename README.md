@@ -1,9 +1,11 @@
 # CamHeartBeat：摄像头实时心率检测 Demo
 
-CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo 集合。仓库包含四个入口：
+CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo 集合。仓库包含多个入口：
 
 - `realtime_rppg_demo.py`：CPU 传统算法 demo，同时计算 `POS` 和 `CHROM`。
 - `deep_rppg_demo.py`：基于 `open-rppg` 预训练深度模型的 demo。
+- `deep_rppg_torch_demo.py`：将 `open-rppg` 的 `FacePhys.rlap` 权重转换为 PyTorch 后运行的 demo。
+- `torch_vs_jax_demo.py`：同一摄像头、同一 BlazeFace crop 下对比 JAX/open-rppg 与 PyTorch FacePhys。
 - `bench_rppg_demo.py`：同一路摄像头输入下对比 `POS` 和深度模型估计结果。
 - `bench_deep_rppg_demo.py`：同一路摄像头输入下对比两个 `open-rppg` 深度模型。
 
@@ -52,7 +54,7 @@ YuNet 默认使用 `models/face_detection_yunet_2022mar.onnx`，用于兼容当�
 
 ### 深度模型 / 对比环境
 
-`deep_rppg_demo.py`、`bench_rppg_demo.py` 和 `bench_deep_rppg_demo.py` 使用独立依赖：
+`deep_rppg_demo.py`、`deep_rppg_torch_demo.py`、`bench_rppg_demo.py` 和 `bench_deep_rppg_demo.py` 使用独立依赖：
 
 ```bash
 python3 -m venv .venv-deep
@@ -66,6 +68,10 @@ pip install -r requirements-deep.txt
 - `setuptools<81`
 - `opencv-python`
 - `numpy`
+- `torch`
+- `h5py`
+- `onnxruntime`
+- `scipy`
 
 `setuptools<81` 是为了兼容 `open-rppg` 当前仍会导入的旧模块 `pkg_resources`。
 
@@ -120,6 +126,48 @@ python deep_rppg_demo.py --warmup 8 --min-sqi 0.20
 ```
 
 面板会显示摄像头画面、人脸框、`Deep BPM`、`SQI`、模型名、FPS 和推理延迟。前几秒显示 `--` 是正常预热。
+
+### PyTorch FacePhys Demo
+
+```bash
+python deep_rppg_torch_demo.py
+```
+
+首次运行时，如果 `checkpoints/facephys_torch/facephys_rlap.pt` 不存在，demo 会从已安装的 `open-rppg` 包读取 `FacePhys.rlap.weights.h5` 并自动转换为 PyTorch checkpoint。也可以手动转换：
+
+```bash
+python convert_facephys_weights.py
+```
+
+PyTorch 版本的 FacePhys 输入为 `(B, T, C, H, W)`，实时 `step()` 路径使用单帧 `(B, 1, 3, 36, 36)`。
+
+PyTorch demo 默认使用 `models/blaze_face.onnx` 做 BlazeFace 检测，并采用异步检测/推理流水线：主循环尽量保持摄像头预览 FPS，人脸检测默认每 5 帧运行一次，模型推理由后台线程顺序维护 recurrent state。
+
+PyTorch demo 的 HR / SQI 后处理与 `open-rppg` 对齐：raw BVP 使用自相关 SQI，BPM 使用 bandpass + normalization + Welch 频谱估计。实时 `step()` 使用固定 `dt=1/30`，裁脸默认直接使用检测框矩形区域。
+
+常用命令：
+
+```bash
+python deep_rppg_torch_demo.py --detect-per-n 5
+python deep_rppg_torch_demo.py --min-sqi 0.20
+python deep_rppg_torch_demo.py --detector yunet --face-confidence 0.90
+python deep_rppg_torch_demo.py --device cpu
+```
+
+### Torch vs JAX 对比 Demo
+
+```bash
+python torch_vs_jax_demo.py
+```
+
+这个 demo 使用单路 OpenCV 摄像头和共享 `models/blaze_face.onnx` 检测框，把同一个 face crop 同时送入 `open-rppg` 的 JAX FacePhys 和 PyTorch FacePhys。面板会显示两侧 BPM、SQI、raw BPM/SQI、latency、signal seconds，以及两边差值。按 `r` 会同时重置两侧状态。
+
+常用命令：
+
+```bash
+python torch_vs_jax_demo.py --detect-per-n 5 --min-sqi 0.20
+python torch_vs_jax_demo.py --device cpu
+```
 
 ### POS / 深度模型对比 Demo
 
@@ -278,16 +326,21 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 ├── README.md
 ├── realtime_rppg_demo.py
 ├── deep_rppg_demo.py
+├── deep_rppg_torch_demo.py
+├── torch_vs_jax_demo.py
+├── facephys_torch.py
+├── convert_facephys_weights.py
 ├── bench_rppg_demo.py
 ├── bench_deep_rppg_demo.py
 ├── requirements.txt
 ├── requirements-deep.txt
 └── models/
+    ├── blaze_face.onnx
     ├── face_detection_yunet_2022mar.onnx
     └── face_detection_yunet_2023mar.onnx
 ```
 
-其中 `2022mar` 是当前默认 YuNet 模型，主要用于兼容 OpenCV 4.6。`2023mar` 保留在目录中，但当前默认不使用。
+其中 `blaze_face.onnx` 是 PyTorch FacePhys demo 的默认人脸检测模型；`2022mar` 是传统 demo 的默认 YuNet 模型，主要用于兼容 OpenCV 4.6。`2023mar` 保留在目录中，但当前默认不使用。
 
 ## 版本
 
