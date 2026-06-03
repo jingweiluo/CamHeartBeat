@@ -37,7 +37,7 @@ def import_rppg():
                 "open-rppg was found, but it still imports the legacy 'pkg_resources' module. "
                 "Install a setuptools version that still provides it:\n\n"
                 "  python -m pip install 'setuptools<81'\n\n"
-                "Then retry: python deep_rppg_demo.py"
+                "Then retry: python deep_rppg_jax.py"
             ) from exc
         raise RuntimeError(
             "open-rppg is not installed. Install it with: pip install -r requirements-deep.txt"

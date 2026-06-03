@@ -6,13 +6,12 @@ from collections import deque
 import cv2
 import numpy as np
 
-from deep_rppg_demo import draw_face_box, import_rppg, normalize_frame, parse_hr_result
-from realtime_rppg_demo import (
+from deep_rppg_jax import draw_face_box, import_rppg, normalize_frame, parse_hr_result
+from base_rppg import (
     DISPLAY_HOLD_SECONDS,
     ESTIMATE_INTERVAL_S,
     HR_MAX_HZ,
     HR_MIN_HZ,
-    MIN_DISPLAY_CONFIDENCE,
     MIN_ESTIMATE_SAMPLES,
     TARGET_FS,
     draw_plot,

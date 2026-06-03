@@ -2,14 +2,28 @@
 
 CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo 集合。仓库包含多个入口：
 
-- `realtime_rppg_demo.py`：CPU 传统算法 demo，同时计算 `POS` 和 `CHROM`。
-- `deep_rppg_demo.py`：基于 `open-rppg` 预训练深度模型的 demo。
-- `deep_rppg_torch_demo.py`：将 `open-rppg` 的 `FacePhys.rlap` 权重转换为 PyTorch 后运行的 demo。
-- `torch_vs_jax_demo.py`：同一摄像头、同一 BlazeFace crop 下对比 JAX/open-rppg 与 PyTorch FacePhys。
-- `bench_rppg_demo.py`：同一路摄像头输入下对比 `POS` 和深度模型估计结果。
-- `bench_deep_rppg_demo.py`：同一路摄像头输入下对比两个 `open-rppg` 深度模型。
+- `base_rppg.py`：CPU 传统算法 demo，同时计算 `POS` 和 `CHROM`。
+- `deep_rppg_jax.py`：基于 `open-rppg` / JAX 预训练深度模型的 demo。
+- `deep_rppg_torch.py`：将 `open-rppg` 的 `FacePhys.rlap` 权重转换为 PyTorch 后运行的 demo。
+- `torch_vs_jax.py`：同一摄像头、同一 BlazeFace crop 下对比 JAX/open-rppg 与 PyTorch FacePhys。
+- `deep_vs_base.py`：同一路摄像头输入下对比 `POS` 和深度模型估计结果。
+- `deep_vs_deep_rppg.py`：同一路摄像头输入下对比两个 `open-rppg` 深度模型。
 
 所有结果都只适合研究和演示，不是医疗读数。
+
+## 入口选择
+
+如果只是想快速运行，可以按目标选择入口：
+
+| 目标 | 运行入口 | 用途 |
+| --- | --- | --- |
+| 传统 CPU rPPG | `base_rppg.py` | 不依赖深度模型，同时跑 `POS` / `CHROM`，适合检查摄像头、光照和基础信号质量 |
+| open-rppg / JAX 深度模型 | `deep_rppg_jax.py` | 直接使用 `open-rppg` 原生模型和后处理，适合作为深度模型 baseline |
+| PyTorch FacePhys | `deep_rppg_torch.py` | 使用转换后的 PyTorch `FacePhys.rlap`，默认 BlazeFace + 异步检测/推理，适合验证 PyTorch 复现 |
+| Torch/JAX 公平对比 | `torch_vs_jax.py` | 同一摄像头、同一 BlazeFace 检测框、同一 crop 同时喂 JAX 和 Torch |
+| 传统/深度对比 | `deep_vs_base.py` | 同一路输入下对比 `POS` 与 open-rppg 深度模型 |
+| 深度/深度对比 | `deep_vs_deep_rppg.py` | 同一路输入下对比两个 open-rppg 深度模型 |
+| 权重转换 | `convert_facephys_weights.py` | 将 open-rppg `FacePhys.rlap.weights.h5` 转为 PyTorch checkpoint |
 
 ## 功能
 
@@ -31,7 +45,29 @@ CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo �
 5. 在 `45-180 BPM` 范围内做频谱分析，寻找主峰并换算为心率。
 6. 根据主峰能量和噪声能量估计 confidence score。
 
-深度 demo 和 bench demo 使用 `open-rppg` 的摄像头、人脸检测和预训练模型输出，并用 `SQI` 作为深度模型结果的质量分数。
+深度 demo 和对比 demo 使用 `open-rppg` 的摄像头、人脸检测和预训练模型输出，并用 `SQI` 作为深度模型结果的质量分数。
+
+## 代码结构和职责
+
+| 文件 | 作用 | 主要依赖 / 输出 |
+| --- | --- | --- |
+| `base_rppg.py` | 传统 rPPG 主入口；负责 OpenCV 摄像头、人脸检测、ROI 采样、`POS` / `CHROM` 信号、频谱 HR、confidence、波形/频谱面板 | `requirements.txt`；输出实时 BPM、confidence、RGB/rPPG 曲线 |
+| `deep_rppg_jax.py` | open-rppg 原生深度模型入口；通过 `rppg.Model(...)` 运行 JAX 模型，解析 HR/SQI/latency 并绘制面板 | `open-rppg`；输出 Deep BPM、SQI、latency |
+| `deep_rppg_torch.py` | PyTorch FacePhys 实时入口；包含 BlazeFace 解码、YuNet fallback、异步检测 worker、异步 Torch 推理 worker、open-rppg 同款 HR/SQI 后处理 | `torch`、`onnxruntime`、`scipy`；输出 PyTorch BPM、SQI、latency |
+| `torch_vs_jax.py` | JAX 与 Torch 公平对比入口；共享 BlazeFace 检测框和 face crop，分别更新 open-rppg JAX 与 PyTorch worker，并显示差值 | 需要 JAX/open-rppg 与 PyTorch checkpoint；输出两侧 BPM/SQI/latency/diff |
+| `deep_vs_base.py` | 传统 `POS` 与 open-rppg 深度模型对比入口；复用 `base_rppg.py` 的传统信号函数，同时使用 open-rppg 模型 | 输出 POS、Deep、差值、POS waveform/spectrum |
+| `deep_vs_deep_rppg.py` | 两个 open-rppg 深度模型对比入口；默认 `FacePhys.rlap` vs `PhysFormer.rlap` | 输出 baseline/candidate BPM、SQI、latency 和差值 |
+| `facephys_torch.py` | PyTorch 版 FacePhys 网络定义；实现 Keras 风格 padding、TNM、SSM、SSC block、`FacePhysTorch.step()` 和权重映射规则 | 被转换脚本和 PyTorch demo 引用 |
+| `convert_facephys_weights.py` | 权重转换工具；从已安装 open-rppg 中读取 `FacePhys.rlap.weights.h5`，映射到 `FacePhysTorch` 并保存 `.pt` | 默认输出 `checkpoints/facephys_torch/facephys_rlap.pt` |
+
+## 实现注意事项
+
+- `base_rppg.py` 是传统算法和多个对比入口的基础模块。`deep_vs_base.py` 复用其中的 `POS`、重采样、频谱估计、绘图和显示保持逻辑，所以改传统算法时要同时关注对比 demo 的结果变化。
+- `deep_rppg_jax.py` 直接走 open-rppg 的 `model.video_capture(...)/model.preview`，摄像头、检测、人脸 crop、时间戳和模型 buffer 都由 open-rppg 内部维护。
+- `torch_vs_jax.py` 不让 open-rppg 自己开摄像头或检测脸，而是手动把共享 crop 喂给 JAX 和 Torch。JAX 侧 `update_face(..., ts=...)` 必须使用从 0 开始的相对秒数；如果传 `time.perf_counter()` 这类绝对时间，open-rppg 的 signal 可能一直停在 `0.0s`。
+- `deep_rppg_torch.py` 和 `torch_vs_jax.py` 的 PyTorch 路径都使用后台推理 worker。worker 独占 `FacePhysTorch` recurrent state，主线程只提交 crop，队列满时会丢弃新 crop 来保持 UI/capture FPS。
+- `deep_rppg_torch.py` 默认 BlazeFace 每 5 帧检测一次；`--detector yunet` 主要作为 OpenCV/YuNet fallback 和对照，不是默认快速路径。
+- `facephys_torch.py` 是模型和权重映射层，不直接打开摄像头。它的 `FacePhysTorch.step()` 面向实时单帧输入，`forward()` 面向批量序列测试。
 
 ## 安装
 
@@ -54,7 +90,7 @@ YuNet 默认使用 `models/face_detection_yunet_2022mar.onnx`，用于兼容当�
 
 ### 深度模型 / 对比环境
 
-`deep_rppg_demo.py`、`deep_rppg_torch_demo.py`、`bench_rppg_demo.py` 和 `bench_deep_rppg_demo.py` 使用独立依赖：
+`deep_rppg_jax.py`、`deep_rppg_torch.py`、`torch_vs_jax.py`、`deep_vs_base.py`、`deep_vs_deep_rppg.py` 和 `convert_facephys_weights.py` 使用独立依赖：
 
 ```bash
 python3 -m venv .venv-deep
@@ -96,17 +132,17 @@ python -c "import platform; print(platform.machine())"
 ### 传统 POS/CHROM Demo
 
 ```bash
-python realtime_rppg_demo.py
+python base_rppg.py
 ```
 
 常用命令：
 
 ```bash
-python realtime_rppg_demo.py --method chrom
-python realtime_rppg_demo.py --window 15
-python realtime_rppg_demo.py --camera 0
-python realtime_rppg_demo.py --detector haar
-python realtime_rppg_demo.py --detector yunet --face-confidence 0.90
+python base_rppg.py --method chrom
+python base_rppg.py --window 15
+python base_rppg.py --camera 0
+python base_rppg.py --detector haar
+python base_rppg.py --detector yunet --face-confidence 0.90
 ```
 
 面板会同时显示 POS 和 CHROM 的 BPM 与 confidence。按 `p` / `c` 可以切换下方波形和频谱显示算法。
@@ -114,15 +150,15 @@ python realtime_rppg_demo.py --detector yunet --face-confidence 0.90
 ### 深度模型 Demo
 
 ```bash
-python deep_rppg_demo.py
+python deep_rppg_jax.py
 ```
 
 常用命令：
 
 ```bash
-python deep_rppg_demo.py --camera 0 --model FacePhys.rlap --hr-window 10
-python deep_rppg_demo.py --model EfficientPhys.rlap
-python deep_rppg_demo.py --warmup 8 --min-sqi 0.20
+python deep_rppg_jax.py --camera 0 --model FacePhys.rlap --hr-window 10
+python deep_rppg_jax.py --model EfficientPhys.rlap
+python deep_rppg_jax.py --warmup 8 --min-sqi 0.20
 ```
 
 面板会显示摄像头画面、人脸框、`Deep BPM`、`SQI`、模型名、FPS 和推理延迟。前几秒显示 `--` 是正常预热。
@@ -130,7 +166,7 @@ python deep_rppg_demo.py --warmup 8 --min-sqi 0.20
 ### PyTorch FacePhys Demo
 
 ```bash
-python deep_rppg_torch_demo.py
+python deep_rppg_torch.py
 ```
 
 首次运行时，如果 `checkpoints/facephys_torch/facephys_rlap.pt` 不存在，demo 会从已安装的 `open-rppg` 包读取 `FacePhys.rlap.weights.h5` 并自动转换为 PyTorch checkpoint。也可以手动转换：
@@ -148,16 +184,16 @@ PyTorch demo 的 HR / SQI 后处理与 `open-rppg` 对齐：raw BVP 使用自相
 常用命令：
 
 ```bash
-python deep_rppg_torch_demo.py --detect-per-n 5
-python deep_rppg_torch_demo.py --min-sqi 0.20
-python deep_rppg_torch_demo.py --detector yunet --face-confidence 0.90
-python deep_rppg_torch_demo.py --device cpu
+python deep_rppg_torch.py --detect-per-n 5
+python deep_rppg_torch.py --min-sqi 0.20
+python deep_rppg_torch.py --detector yunet --face-confidence 0.90
+python deep_rppg_torch.py --device cpu
 ```
 
 ### Torch vs JAX 对比 Demo
 
 ```bash
-python torch_vs_jax_demo.py
+python torch_vs_jax.py
 ```
 
 这个 demo 使用单路 OpenCV 摄像头和共享 `models/blaze_face.onnx` 检测框，把同一个 face crop 同时送入 `open-rppg` 的 JAX FacePhys 和 PyTorch FacePhys。面板会显示两侧 BPM、SQI、raw BPM/SQI、latency、signal seconds，以及两边差值。按 `r` 会同时重置两侧状态。
@@ -165,22 +201,22 @@ python torch_vs_jax_demo.py
 常用命令：
 
 ```bash
-python torch_vs_jax_demo.py --detect-per-n 5 --min-sqi 0.20
-python torch_vs_jax_demo.py --device cpu
+python torch_vs_jax.py --detect-per-n 5 --min-sqi 0.20
+python torch_vs_jax.py --device cpu
 ```
 
 ### POS / 深度模型对比 Demo
 
 ```bash
-python bench_rppg_demo.py
+python deep_vs_base.py
 ```
 
 常用命令：
 
 ```bash
-python bench_rppg_demo.py --model FacePhys.rlap --window 12 --hr-window 10
-python bench_rppg_demo.py --min-confidence 0.05 --min-sqi 0.20
-python bench_rppg_demo.py --warmup 8 --hold 5
+python deep_vs_base.py --model FacePhys.rlap --window 12 --hr-window 10
+python deep_vs_base.py --min-confidence 0.05 --min-sqi 0.20
+python deep_vs_base.py --warmup 8 --hold 5
 ```
 
 对比 demo 使用同一路 `open-rppg` 摄像头预览，同时计算传统 `POS` 和深度模型心率。面板会显示：
@@ -198,14 +234,14 @@ python bench_rppg_demo.py --warmup 8 --hold 5
 deep-vs-deep 对比 demo 只使用 `open-rppg` 已内置支持并随包携带权重的模型。默认使用 `FacePhys.rlap` 作为 baseline，`PhysFormer.rlap` 作为候选模型。`PhysFormer.rlap` 是 Transformer 系列深度 rPPG 模型，适合和默认稳健模型做效果对比。
 
 ```bash
-python bench_deep_rppg_demo.py
+python deep_vs_deep_rppg.py
 ```
 
 常用命令：
 
 ```bash
-python bench_deep_rppg_demo.py --candidate-model PhysFormer.rlap --baseline-model FacePhys.rlap
-python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
+python deep_vs_deep_rppg.py --candidate-model PhysFormer.rlap --baseline-model FacePhys.rlap
+python deep_vs_deep_rppg.py --hr-window 10 --warmup 6 --min-sqi 0.20
 ```
 
 面板会显示：
@@ -232,7 +268,7 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 
 ## 参数
 
-### `realtime_rppg_demo.py`
+### `base_rppg.py`
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -246,7 +282,7 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 | `--yunet-model` | 内置模型 | YuNet ONNX 模型路径 |
 | `--face-confidence` | `0.90` | YuNet 最小人脸检测置信度 |
 
-### `deep_rppg_demo.py`
+### `deep_rppg_jax.py`
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -260,7 +296,48 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 | `--warmup` | `6.0` | 开始 HR 估计前收集信号秒数 |
 | `--verbose-rppg` | 关闭 | 显示 `open-rppg` warning 日志 |
 
-### `bench_rppg_demo.py`
+### `deep_rppg_torch.py`
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--camera` | `0` | OpenCV 摄像头索引 |
+| `--checkpoint` | `checkpoints/facephys_torch/facephys_rlap.pt` | PyTorch FacePhys checkpoint |
+| `--width` | `640` | 请求摄像头采集宽度 |
+| `--height` | `480` | 请求摄像头采集高度 |
+| `--fps` | `30` | 请求摄像头帧率 |
+| `--hr-window` | `10.0` | HR 估计窗口，单位秒 |
+| `--warmup` | `6.0` | 开始 BPM 显示前收集信号秒数 |
+| `--min-sqi` | `0.20` | 更新显示 BPM 的最小 SQI；也兼容 `--min-confidence` |
+| `--hold` | `5.0` | 保留最近可信 BPM 的秒数 |
+| `--detector` | `blaze` | 人脸检测器，可选 `blaze` / `yunet` |
+| `--detect-per-n` | `5` | 每 N 帧提交一次人脸检测 |
+| `--device` | `auto` | Torch 设备，可选 `auto` / `cpu` / `mps` |
+| `--blaze-model` | `models/blaze_face.onnx` | BlazeFace ONNX 模型路径 |
+| `--yunet-model` | 内置模型 | YuNet ONNX 模型路径 |
+| `--face-confidence` | `0.50` | 人脸检测最小置信度 |
+| `--no-auto-convert` | 关闭 | checkpoint 缺失时不自动转换 open-rppg 权重 |
+
+### `torch_vs_jax.py`
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--camera` | `0` | OpenCV 摄像头索引 |
+| `--width` | `640` | 请求摄像头采集 / 显示宽度 |
+| `--height` | `480` | 请求摄像头采集 / 显示高度 |
+| `--fps` | `30` | 请求摄像头帧率 |
+| `--hr-window` | `10.0` | 两侧 HR 估计窗口，单位秒 |
+| `--warmup` | `6.0` | 开始 BPM 显示前收集信号秒数 |
+| `--min-sqi` | `0.20` | 更新显示 BPM 的最小 SQI |
+| `--hold` | `5.0` | 保留最近可信 BPM 的秒数 |
+| `--checkpoint` | `checkpoints/facephys_torch/facephys_rlap.pt` | PyTorch FacePhys checkpoint |
+| `--device` | `auto` | Torch 设备，可选 `auto` / `cpu` / `mps` |
+| `--blaze-model` | `models/blaze_face.onnx` | 共享 BlazeFace ONNX 模型路径 |
+| `--face-confidence` | `0.50` | BlazeFace 最小检测置信度 |
+| `--detect-per-n` | `5` | 每 N 帧提交一次共享人脸检测 |
+| `--verbose-rppg` | 关闭 | 显示 open-rppg / HR / detector warning |
+| `--no-auto-convert` | 关闭 | checkpoint 缺失时不自动转换 open-rppg 权重 |
+
+### `deep_vs_base.py`
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -276,7 +353,7 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 | `--warmup` | `6.0` | 开始深度 HR 估计前收集信号秒数 |
 | `--verbose-rppg` | 关闭 | 显示 `open-rppg` warning 日志 |
 
-### `bench_deep_rppg_demo.py`
+### `deep_vs_deep_rppg.py`
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -290,6 +367,14 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 | `--hold` | `5.0` | 保留最近可信 BPM 的秒数 |
 | `--warmup` | `6.0` | 开始 HR 估计前收集信号秒数 |
 | `--verbose-rppg` | 关闭 | 显示 `open-rppg` warning 日志和 HR 异常 |
+
+### `convert_facephys_weights.py`
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--input` | 已安装 open-rppg 的 `FacePhys.rlap.weights.h5` | 输入 Keras / open-rppg 权重路径 |
+| `--output` | `checkpoints/facephys_torch/facephys_rlap.pt` | 输出 PyTorch checkpoint 路径 |
+| `--no-strict` | 关闭 | 遇到 shape mismatch 时跳过不匹配权重，而不是直接失败 |
 
 ## 快捷键
 
@@ -308,6 +393,7 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 | 按键 | 功能 |
 | --- | --- |
 | `q` | 退出 |
+| `r` | 重置深度模型 / 对比缓存 |
 
 ## 使用建议
 
@@ -317,6 +403,9 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 - 眼镜反光、低光照、摄像头自动曝光变化都会降低 confidence / SQI。
 - macOS 首次运行时，需要允许 Terminal 或 Python 访问摄像头。
 - macOS 上的 `AVFFrameReceiver`、`AVFAudioReceiver` 或 Continuity Camera warning 通常不影响 demo 运行。
+- 如果 `torch_vs_jax.py` 中 JAX 一直显示 `signal 0.0s`，优先检查 JAX 侧手动 `update_face()` 是否传入相对时间戳，并用 `--verbose-rppg` 查看 open-rppg warning。
+- 如果 Torch 有 raw BPM 但显示 BPM 不更新，通常是 SQI 低于 `--min-sqi`；可先观察 raw BPM/SQI，再决定是否调低阈值或改善光照。
+- 如果 `base_rppg.py` 的 POS/CHROM confidence 很低，先增大 `--window`、保持脸部静止，并避免摄像头自动曝光频繁变化。
 
 ## 项目结构
 
@@ -324,14 +413,14 @@ python bench_deep_rppg_demo.py --hr-window 10 --warmup 6 --min-sqi 0.20
 .
 ├── VERSION
 ├── README.md
-├── realtime_rppg_demo.py
-├── deep_rppg_demo.py
-├── deep_rppg_torch_demo.py
-├── torch_vs_jax_demo.py
+├── base_rppg.py
+├── deep_rppg_jax.py
+├── deep_rppg_torch.py
+├── torch_vs_jax.py
 ├── facephys_torch.py
 ├── convert_facephys_weights.py
-├── bench_rppg_demo.py
-├── bench_deep_rppg_demo.py
+├── deep_vs_base.py
+├── deep_vs_deep_rppg.py
 ├── requirements.txt
 ├── requirements-deep.txt
 └── models/

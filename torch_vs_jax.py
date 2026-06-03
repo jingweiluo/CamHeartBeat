@@ -1,14 +1,16 @@
 import argparse
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
 import torch
 
 from convert_facephys_weights import DEFAULT_OUTPUT
-from deep_rppg_demo import import_rppg, parse_hr_result
-from deep_rppg_torch_demo import (
+from deep_rppg_jax import import_rppg, parse_hr_result
+from deep_rppg_torch import (
     AsyncInferenceWorker,
     BlazeFaceDetector,
     DEFAULT_BLAZE_MODEL,
@@ -20,10 +22,9 @@ from deep_rppg_torch_demo import (
     estimate_bpm,
     estimate_ready_seconds,
     resolve_device,
-    update_display,
 )
 from facephys_torch import FacePhysTorch
-from realtime_rppg_demo import DISPLAY_HOLD_SECONDS, TARGET_FS, smooth_face_box
+from base_rppg import DISPLAY_HOLD_SECONDS, smooth_face_box
 
 
 HR_UPDATE_INTERVAL_SECONDS = 1.0
@@ -77,7 +78,7 @@ def update_result(result, bpm, sqi, latency, signal_seconds, min_sqi, hold, now)
         result["sqi"] = None
 
 
-def reset_jax_model(rppg, current_model=None, current_context=None):
+def reset_jax_model(rppg, current_context=None):
     if current_context is not None:
         current_context.__exit__(None, None, None)
     model = rppg.Model(MODEL_NAME)
@@ -93,6 +94,15 @@ def load_torch_model(args):
     model.load_state_dict(payload["state_dict"] if isinstance(payload, dict) and "state_dict" in payload else payload)
     model.eval()
     return model, device
+
+
+def safe_jax_hr(model, hr_window, verbose=False):
+    try:
+        return parse_hr_result(model.hr(start=-hr_window))
+    except Exception as exc:
+        if verbose:
+            logging.warning("JAX HR estimate failed: %s", exc)
+        return None, 0.0, None
 
 
 def format_value(value, pattern):
@@ -197,32 +207,70 @@ def main():
         logging.getLogger("open-rppg").setLevel(logging.ERROR)
 
     torch_model, device = load_torch_model(args)
-    torch_worker = AsyncInferenceWorker(torch_model, device, args.hr_window)
-    torch_worker.start()
-    jax_model, jax_context = reset_jax_model(rppg)
-    detector = BlazeFaceDetector(args.blaze_model, args.face_confidence)
+    detector_executor = None
+    detector_future = None
+    torch_worker = None
+    jax_model = None
+    jax_context = None
+    cap = None
 
-    cap = cv2.VideoCapture(args.camera)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
-    cap.set(cv2.CAP_PROP_FPS, args.fps)
-    if not cap.isOpened():
-        torch_worker.stop()
-        jax_context.__exit__(None, None, None)
-        raise RuntimeError(f"Could not open camera index {args.camera}")
-
-    jax_result = empty_result()
-    torch_result = empty_result()
-    previous_face = None
-    detected_face = None
-    last_face_seen = None
-    frame_count = 0
-    last_frame = time.perf_counter()
-    last_hr_update = 0.0
-    fps_smooth = 0.0
-
-    cv2.namedWindow("Torch vs JAX FacePhys", cv2.WINDOW_NORMAL)
     try:
+        detector = BlazeFaceDetector(args.blaze_model, args.face_confidence)
+        cap = cv2.VideoCapture(args.camera)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+        cap.set(cv2.CAP_PROP_FPS, args.fps)
+        if not cap.isOpened():
+            raise RuntimeError(f"Could not open camera index {args.camera}")
+
+        torch_worker = AsyncInferenceWorker(torch_model, device, args.hr_window)
+        torch_worker.start()
+        jax_model, jax_context = reset_jax_model(rppg)
+        detector_executor = ThreadPoolExecutor(max_workers=1)
+        detection_lock = threading.Lock()
+        detection_state = {"face": None, "last_seen": None, "error": None, "generation": 0}
+
+        jax_result = empty_result()
+        torch_result = empty_result()
+        previous_face = None
+        frame_count = 0
+        last_frame = time.perf_counter()
+        jax_start_time = last_frame
+        last_hr_update = 0.0
+        fps_smooth = 0.0
+
+        def detect_async(frame, timestamp, generation):
+            try:
+                face = detector.detect(frame)
+            except Exception as exc:
+                with detection_lock:
+                    if generation == detection_state["generation"]:
+                        detection_state["error"] = str(exc)
+                return
+            with detection_lock:
+                if generation != detection_state["generation"]:
+                    return
+                detection_state["face"] = face
+                if face is not None:
+                    detection_state["last_seen"] = timestamp
+                detection_state["error"] = None
+
+        def reset_runtime_state():
+            nonlocal previous_face, jax_model, jax_context, jax_result, torch_result, last_hr_update, jax_start_time
+            torch_worker.reset()
+            jax_model, jax_context = reset_jax_model(rppg, current_context=jax_context)
+            jax_result = empty_result()
+            torch_result = empty_result()
+            previous_face = None
+            jax_start_time = time.perf_counter()
+            last_hr_update = 0.0
+            with detection_lock:
+                detection_state["face"] = None
+                detection_state["last_seen"] = None
+                detection_state["error"] = None
+                detection_state["generation"] += 1
+
+        cv2.namedWindow("Torch vs JAX FacePhys", cv2.WINDOW_NORMAL)
         while True:
             ok, frame = cap.read()
             if not ok:
@@ -232,37 +280,40 @@ def main():
             last_frame = now
             fps_smooth = 0.9 * fps_smooth + 0.1 / dt if fps_smooth else 1.0 / dt
 
-            if frame_count % max(1, args.detect_per_n) == 0:
-                detected_face = detector.detect(frame)
-                if detected_face is not None:
-                    last_face_seen = now
+            detect_per_n = max(1, args.detect_per_n)
+            if frame_count % detect_per_n == 0 and (detector_future is None or detector_future.done()):
+                with detection_lock:
+                    detection_generation = detection_state["generation"]
+                detector_future = detector_executor.submit(detect_async, frame.copy(), now, detection_generation)
             frame_count += 1
+
+            with detection_lock:
+                detected_face = detection_state["face"]
+                last_face_seen = detection_state["last_seen"]
+                detection_error = detection_state["error"]
+                detection_state["error"] = None
+            if detection_error and args.verbose_rppg:
+                logging.warning("Face detection failed: %s", detection_error)
 
             if detected_face is not None:
                 previous_face = smooth_face_box(previous_face, detected_face)
             if last_face_seen is not None and now - last_face_seen > FACE_LOST_CLEAR_SECONDS:
-                previous_face = None
-                detected_face = None
-                torch_worker.reset()
-                jax_context.__exit__(None, None, None)
-                jax_model, jax_context = reset_jax_model(rppg)
-                jax_result = empty_result()
-                torch_result = empty_result()
-                last_face_seen = None
+                reset_runtime_state()
 
             face_bgr = crop_face(frame, previous_face)
+            jax_ts = max(0.0, now - jax_start_time)
             if face_bgr is None:
-                jax_model.update_face(None, hasface=False)
+                jax_model.update_face(None, ts=jax_ts, hasface=False)
             else:
                 face_rgb = cv2.cvtColor(face_bgr, cv2.COLOR_BGR2RGB)
-                jax_model.update_face(face_rgb, ts=now)
+                jax_model.update_face(face_rgb, ts=jax_ts)
                 torch_worker.submit(now, dt, face_bgr)
 
             if now - last_hr_update >= HR_UPDATE_INTERVAL_SECONDS:
                 jax_signal_seconds = float(getattr(jax_model, "now", 0.0) or 0.0)
                 jax_bpm = jax_sqi = jax_latency = None
                 if jax_signal_seconds >= estimate_ready_seconds(args):
-                    jax_bpm, jax_sqi, jax_latency = parse_hr_result(jax_model.hr(start=-args.hr_window))
+                    jax_bpm, jax_sqi, jax_latency = safe_jax_hr(jax_model, args.hr_window, args.verbose_rppg)
                 update_result(jax_result, jax_bpm, jax_sqi, jax_latency, jax_signal_seconds, args.min_sqi, args.hold, now)
 
                 torch_times, torch_values, torch_latency = torch_worker.snapshot()
@@ -284,18 +335,16 @@ def main():
             if key == ord("q"):
                 break
             if key == ord("r"):
-                torch_worker.reset()
-                jax_context.__exit__(None, None, None)
-                jax_model, jax_context = reset_jax_model(rppg)
-                jax_result = empty_result()
-                torch_result = empty_result()
-                previous_face = None
-                detected_face = None
-                last_face_seen = None
+                reset_runtime_state()
     finally:
-        cap.release()
-        torch_worker.stop()
-        jax_context.__exit__(None, None, None)
+        if cap is not None:
+            cap.release()
+        if torch_worker is not None:
+            torch_worker.stop()
+        if jax_context is not None:
+            jax_context.__exit__(None, None, None)
+        if detector_executor is not None:
+            detector_executor.shutdown(wait=False)
         cv2.destroyAllWindows()
 
 

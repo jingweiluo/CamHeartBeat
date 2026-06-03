@@ -6,7 +6,7 @@ import traceback
 import cv2
 import numpy as np
 
-from deep_rppg_demo import draw_face_box, import_rppg, normalize_frame, parse_hr_result
+from deep_rppg_jax import draw_face_box, import_rppg, normalize_frame, parse_hr_result
 
 
 BASELINE_MODEL = "FacePhys.rlap"

@@ -20,7 +20,7 @@ except ImportError:
 
 from convert_facephys_weights import DEFAULT_OUTPUT, convert_weights
 from facephys_torch import FacePhysTorch
-from realtime_rppg_demo import (
+from base_rppg import (
     DISPLAY_HOLD_SECONDS,
     HR_MAX_HZ,
     HR_MIN_HZ,
