@@ -8,6 +8,7 @@ CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo �
 - `torch_vs_jax.py`：同一摄像头、同一 BlazeFace crop 下对比 JAX/open-rppg 与 PyTorch FacePhys。
 - `deep_vs_base.py`：同一路摄像头输入下对比 `POS` 和深度模型估计结果。
 - `deep_vs_deep_rppg.py`：同一路摄像头输入下对比两个 `open-rppg` 深度模型。
+- `deep_rppg_deepphys.py`：内置 DeepPhys（TensorFlow/Keras）的实时/离线 demo，模型定义在 `deepphys_keras.py`，权重在 `models/DeepPhys_CCNU.h5`，不依赖 `open-rppg`。
 
 所有结果都只适合研究和演示，不是医疗读数。
 
@@ -20,6 +21,7 @@ CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo �
 | 传统 CPU rPPG | `base_rppg.py` | 不依赖深度模型，同时跑 `POS` / `CHROM`，适合检查摄像头、光照和基础信号质量 |
 | open-rppg / JAX 深度模型 | `deep_rppg_jax.py` | 直接使用 `open-rppg` 原生模型和后处理，适合作为深度模型 baseline |
 | PyTorch FacePhys | `deep_rppg_torch.py` | 使用转换后的 PyTorch `FacePhys.rlap`，默认 BlazeFace + 异步检测/推理，适合验证 PyTorch 复现 |
+| DeepPhys（TF/Keras） | `deep_rppg_deepphys.py` | 内置 DeepPhys 模型 + 自带权重，窗口式推理，支持 `--video` 离线测试，适合作为 DeepPhys baseline，不依赖 `open-rppg` |
 | Torch/JAX 公平对比 | `torch_vs_jax.py` | 同一摄像头、同一 BlazeFace 检测框、同一 crop 同时喂 JAX 和 Torch |
 | 传统/深度对比 | `deep_vs_base.py` | 同一路输入下对比 `POS` 与 open-rppg 深度模型 |
 | 深度/深度对比 | `deep_vs_deep_rppg.py` | 同一路输入下对比两个 open-rppg 深度模型 |
@@ -57,6 +59,8 @@ CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo �
 | `torch_vs_jax.py` | JAX 与 Torch 公平对比入口；共享 BlazeFace 检测框和 face crop，分别更新 open-rppg JAX 与 PyTorch worker，并显示差值 | 需要 JAX/open-rppg 与 PyTorch checkpoint；输出两侧 BPM/SQI/latency/diff |
 | `deep_vs_base.py` | 传统 `POS` 与 open-rppg 深度模型对比入口；复用 `base_rppg.py` 的传统信号函数，同时使用 open-rppg 模型 | 输出 POS、Deep、差值、POS waveform/spectrum |
 | `deep_vs_deep_rppg.py` | 两个 open-rppg 深度模型对比入口；默认 `FacePhys.rlap` vs `PhysFormer.rlap` | 输出 baseline/candidate BPM、SQI、latency 和差值 |
+| `deep_rppg_deepphys.py` | DeepPhys 实时/离线入口；负责 OpenCV 摄像头或 `--video`、YuNet/Haar 检测、36×36 抠脸预处理、滚动窗口缓冲、每秒调一次模型、`cumsum` 还原波形、scipy 版 HR/SQI 后处理和面板 | `tensorflow`、`scipy`；输出 DeepPhys BPM、SQI、推理延迟 |
+| `deepphys_keras.py` | 内置的 DeepPhys 模型定义（从 PhysBench 抽取的 `DeepPhys_end_to_end` + `CAN` + `Attention_mask`）；`call()` 内部做帧间差分和逐帧标准化，输出逐帧 BVP 差分 | 被 `deep_rppg_deepphys.py` 引用；权重 `models/DeepPhys_CCNU.h5` |
 | `facephys_torch.py` | PyTorch 版 FacePhys 网络定义；实现 Keras 风格 padding、TNM、SSM、SSC block、`FacePhysTorch.step()` 和权重映射规则 | 被转换脚本和 PyTorch demo 引用 |
 | `convert_facephys_weights.py` | 权重转换工具；从已安装 open-rppg 中读取 `FacePhys.rlap.weights.h5`，映射到 `FacePhysTorch` 并保存 `.pt` | 默认输出 `checkpoints/facephys_torch/facephys_rlap.pt` |
 
@@ -68,6 +72,7 @@ CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo �
 - `deep_rppg_torch.py` 和 `torch_vs_jax.py` 的 PyTorch 路径都使用后台推理 worker。worker 独占 `FacePhysTorch` recurrent state，主线程只提交 crop，队列满时会丢弃新 crop 来保持 UI/capture FPS。
 - `deep_rppg_torch.py` 默认 BlazeFace 每 5 帧检测一次；`--detector yunet` 主要作为 OpenCV/YuNet fallback 和对照，不是默认快速路径。
 - `facephys_torch.py` 是模型和权重映射层，不直接打开摄像头。它的 `FacePhysTorch.step()` 面向实时单帧输入，`forward()` 面向批量序列测试。
+- `deep_rppg_deepphys.py` 是窗口式后端：不是逐帧推理，而是维护滚动缓冲、每 `--estimate-interval` 秒把整段 36×36 序列喂一次模型。模型 `deepphys_keras.DeepPhys_end_to_end.call()` 内部已做帧间差分和逐帧标准化，并输出逐帧 BVP **差分**，demo 侧再 `cumsum` 还原成波形，所以不要在喂入前自己做差分。HR/SQI 后处理是 scipy 重写版，刻意不引入 torch，使该后端能在纯 TensorFlow 环境独立运行。
 
 ## 安装
 
@@ -90,7 +95,7 @@ YuNet 默认使用 `models/face_detection_yunet_2022mar.onnx`，用于兼容当�
 
 ### 深度模型 / 对比环境
 
-`deep_rppg_jax.py`、`deep_rppg_torch.py`、`torch_vs_jax.py`、`deep_vs_base.py`、`deep_vs_deep_rppg.py` 和 `convert_facephys_weights.py` 使用独立依赖：
+`deep_rppg_jax.py`、`deep_rppg_torch.py`、`deep_rppg_deepphys.py`、`torch_vs_jax.py`、`deep_vs_base.py`、`deep_vs_deep_rppg.py` 和 `convert_facephys_weights.py` 使用独立依赖：
 
 ```bash
 python3 -m venv .venv-deep
@@ -105,11 +110,14 @@ pip install -r requirements-deep.txt
 - `opencv-python`
 - `numpy`
 - `torch`
+- `tensorflow`
 - `h5py`
 - `onnxruntime`
 - `scipy`
 
 `setuptools<81` 是为了兼容 `open-rppg` 当前仍会导入的旧模块 `pkg_resources`。
+
+`tensorflow` 仅 DeepPhys demo（`deep_rppg_deepphys.py`）需要，它与 `open-rppg`/JAX/Torch 路径互不影响。DeepPhys 在 CPU 上即可运行；启动时 TensorFlow 打印的 cuDNN/cuFFT/GPU 相关日志是无害提示。如果只跑 DeepPhys，可单独建一个装有 `tensorflow`、`opencv-python`、`numpy`、`scipy`、`h5py` 的环境。
 
 Apple Silicon Mac 上请确认 Python 是 ARM64 原生环境，不要在 Rosetta/x86 Python 里安装 JAX：
 
@@ -189,6 +197,46 @@ python deep_rppg_torch.py --min-sqi 0.20
 python deep_rppg_torch.py --detector yunet --face-confidence 0.90
 python deep_rppg_torch.py --device cpu
 ```
+
+### DeepPhys Demo
+
+DeepPhys 是内置后端，模型和权重都在仓库内，运行前不需要 `open-rppg`，只需要安装了 `tensorflow` 的环境。
+
+**实时摄像头（默认、主用途）**：
+
+```bash
+python deep_rppg_deepphys.py              # 默认打开摄像头 0 实时运行
+python deep_rppg_deepphys.py --camera 0 --hr-window 10
+```
+
+运行后弹出实时面板：摄像头画面、人脸框、实时 `BPM`、`SQI`、推理延迟。前几秒显示 `--` 是正常预热，攒够约 4 秒信号后开始出数，之后每秒刷新一次。按 `q` 退出、`r` 重置。
+
+DeepPhys 与流式的 FacePhys 不同，是**窗口式**实时：demo 维护一个最近若干秒的 36×36 抠脸滚动缓冲，每约 1 秒把整段序列喂给模型，得到逐帧 BVP **差分**信号后用 `cumsum` 还原成波形，再走带通滤波 + Welch 频谱估计 HR、自相关 SQI。所以它是"实时采集、每秒刷新一次"的准实时，而不是逐帧出结果。模型 `call()` 内部已做帧间差分和逐帧标准化，喂入的是原始归一化帧，不要自己先差分。
+
+刷新一次 BPM 的间隔由 `--estimate-interval`（默认 `1.0` 秒）控制。调小可以让 BPM 反应更快，更接近"逐帧"的实时感，但每秒会跑更多次模型、更吃 CPU；调大则更省算力、读数更平滑。注意这是窗口式模型的特性，`--estimate-interval` 只改"多久刷新一次"，不会变成真正的逐帧推理：
+
+```bash
+python deep_rppg_deepphys.py --estimate-interval 0.3       # 更快刷新，更跟手，更吃 CPU
+python deep_rppg_deepphys.py --estimate-interval 2.0       # 更省算力，读数更稳
+```
+
+常用实时命令：
+
+```bash
+python deep_rppg_deepphys.py --min-sqi 0.50 --warmup 8     # 只显示高质量结果
+python deep_rppg_deepphys.py --yunet-model models/face_detection_yunet_2023mar.onnx
+python deep_rppg_deepphys.py --input-range 255            # BPM 异常时换归一化口径排查
+```
+
+**离线视频（仅用于无摄像头时验证模型，非主用途）**：在没有摄像头的机器（如服务器）上确认链路和数值是否正常，可用 `--video` 喂一段录好的视频，配 `--headless` 不开窗口、只在终端打印：
+
+```bash
+python deep_rppg_deepphys.py --video /home/zhizhi22/data/input_face.avi --headless
+```
+
+`--headless` 终端每秒输出一行：`sig`=已攒信号秒数，`BPM`=过滤后心率，`SQI`=质量分(0~1)，`raw`=未过滤心率，`infer`=单次推理耗时，`fps`=循环帧率。
+
+> 注：默认 YuNet 模型 `face_detection_yunet_2022mar.onnx` 在较新的 OpenCV（如 4.11）上可能加载失败并自动回退到 Haar。如遇此情况，用 `--yunet-model models/face_detection_yunet_2023mar.onnx` 指定较新的检测器。
 
 ### Torch vs JAX 对比 Demo
 
@@ -317,6 +365,28 @@ python deep_vs_deep_rppg.py --hr-window 10 --warmup 6 --min-sqi 0.20
 | `--face-confidence` | `0.50` | 人脸检测最小置信度 |
 | `--no-auto-convert` | 关闭 | checkpoint 缺失时不自动转换 open-rppg 权重 |
 
+### `deep_rppg_deepphys.py`
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--camera` | `0` | OpenCV 摄像头索引（与 `--video` 互斥；都不给时默认摄像头 0） |
+| `--video` | 无 | 离线视频路径，用于无摄像头测试 |
+| `--weights` | `models/DeepPhys_CCNU.h5` | DeepPhys `.h5` 权重文件 |
+| `--input-range` | `01` | 喂给模型的像素范围，`01` 除以 255，`255` 保留原值；BPM 异常时可切换排查 |
+| `--width` | `640` | 请求摄像头采集宽度 |
+| `--height` | `480` | 请求摄像头采集高度 |
+| `--fps` | `30` | 请求摄像头帧率 |
+| `--hr-window` | `10.0` | HR 估计 / 滚动缓冲窗口，单位秒 |
+| `--estimate-interval` | `1.0` | 两次模型推理（BPM 刷新）的间隔秒数；调小更跟手但更吃 CPU |
+| `--warmup` | `4.0` | 开始 BPM 显示前收集信号秒数 |
+| `--min-sqi` | `0.20` | 更新显示 BPM 的最小 SQI；也兼容 `--min-confidence` |
+| `--hold` | `5.0` | 保留最近可信 BPM 的秒数 |
+| `--detector` | `yunet` | 人脸检测器，可选 `yunet` / `haar` |
+| `--yunet-model` | `models/face_detection_yunet_2022mar.onnx` | YuNet ONNX 模型路径 |
+| `--face-confidence` | `0.80` | YuNet 最小检测置信度 |
+| `--face-scale` | `1.0` | 抠脸前对检测框的放大系数 |
+| `--headless` | 关闭 | 不开 GUI，仅在终端打印 BPM/SQI，适合无显示器机器 |
+
 ### `torch_vs_jax.py`
 
 | 参数 | 默认值 | 说明 |
@@ -416,6 +486,8 @@ python deep_vs_deep_rppg.py --hr-window 10 --warmup 6 --min-sqi 0.20
 ├── base_rppg.py
 ├── deep_rppg_jax.py
 ├── deep_rppg_torch.py
+├── deep_rppg_deepphys.py
+├── deepphys_keras.py
 ├── torch_vs_jax.py
 ├── facephys_torch.py
 ├── convert_facephys_weights.py
@@ -426,10 +498,11 @@ python deep_vs_deep_rppg.py --hr-window 10 --warmup 6 --min-sqi 0.20
 └── models/
     ├── blaze_face.onnx
     ├── face_detection_yunet_2022mar.onnx
-    └── face_detection_yunet_2023mar.onnx
+    ├── face_detection_yunet_2023mar.onnx
+    └── DeepPhys_CCNU.h5
 ```
 
-其中 `blaze_face.onnx` 是 PyTorch FacePhys demo 的默认人脸检测模型；`2022mar` 是传统 demo 的默认 YuNet 模型，主要用于兼容 OpenCV 4.6。`2023mar` 保留在目录中，但当前默认不使用。
+其中 `blaze_face.onnx` 是 PyTorch FacePhys demo 的默认人脸检测模型；`2022mar` 是传统 demo 的默认 YuNet 模型，主要用于兼容 OpenCV 4.6。`2023mar` 保留在目录中，但当前默认不使用。`DeepPhys_CCNU.h5` 是内置 DeepPhys demo 的预训练权重（来自 PhysBench，CCNU 数据集），由 `deepphys_keras.py` 加载。
 
 ## 版本
 
