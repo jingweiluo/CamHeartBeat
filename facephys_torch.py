@@ -100,9 +100,11 @@ class TNMTorch(nn.Module):
 
     def init_state(self, batch_size, device=None):
         device = device or self.lbd.device
+        xmean = self.xmean if self.training else self.xmean.detach()
+        x2mean_log = self.x2mean_log if self.training else self.x2mean_log.detach()
         return {
-            "xmean": self.xmean.detach().to(device).repeat(batch_size, 1, 1, 1, 1),
-            "x2mean": torch.exp(self.x2mean_log.detach().to(device)).repeat(batch_size, 1, 1, 1, 1),
+            "xmean": xmean.to(device).repeat(batch_size, 1, 1, 1, 1),
+            "x2mean": torch.exp(x2mean_log.to(device)).repeat(batch_size, 1, 1, 1, 1),
         }
 
     def step(self, x, state, dt=1 / 30):
@@ -111,7 +113,10 @@ class TNMTorch(nn.Module):
         x2mean = (1.0 - decay) * torch.square(x - xmean) + decay * state["x2mean"]
         y = (x - xmean) * torch.rsqrt(x2mean + self.eps)
         y = y * self.gamma.view(1, 1, 1, 1, -1) + self.beta.view(1, 1, 1, 1, -1)
-        return y, {"xmean": xmean.detach(), "x2mean": x2mean.detach()}
+        if not self.training:
+            xmean = xmean.detach()
+            x2mean = x2mean.detach()
+        return y, {"xmean": xmean, "x2mean": x2mean}
 
     def keras_specs(self):
         return [
@@ -148,8 +153,10 @@ class SSMrPPGTorch(nn.Module):
 
     def init_state(self, batch_size, device=None):
         device = device or self.A_log.device
-        ssm = self.init_ssm_state.detach().to(device).repeat(batch_size, 1, 1, 1, 1, 1)[:, 0]
-        conv = self.init_conv_state.detach().to(device).repeat(batch_size, 1, 1)
+        init_ssm = self.init_ssm_state if self.training else self.init_ssm_state.detach()
+        init_conv = self.init_conv_state if self.training else self.init_conv_state.detach()
+        ssm = init_ssm.to(device).repeat(batch_size, 1, 1, 1, 1, 1)[:, 0]
+        conv = init_conv.to(device).repeat(batch_size, 1, 1)
         return {"ssm_real": ssm[..., 0], "ssm_imag": ssm[..., 1], "conv": conv}
 
     def step(self, x, state, dt=1 / 30):
@@ -192,7 +199,11 @@ class SSMrPPGTorch(nn.Module):
         z = z.reshape(x.shape[0], -1)
         y = self.norm(y, z)
         y = self.out_proj(y).unsqueeze(1)
-        return y, {"ssm_real": state_real.detach(), "ssm_imag": state_imag.detach(), "conv": conv_state.detach()}
+        if not self.training:
+            state_real = state_real.detach()
+            state_imag = state_imag.detach()
+            conv_state = conv_state.detach()
+        return y, {"ssm_real": state_real, "ssm_imag": state_imag, "conv": conv_state}
 
     def forward(self, x):
         state = self.init_state(x.shape[0], x.device)
