@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CamHeartBeat 采集与在线推理平台</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <h1>CamHeartBeat 平台</h1>
+    <span class="sub">摄像头调用 · 数据采集(rPPG 兼容) · 在线心率推理</span>
+    <span id="statusPill" class="pill off" style="margin-left:auto">摄像头关闭</span>
+  </header>
+
+  <div class="wrap">
+    <!-- 左列：视频 + 波形 -->
+    <div>
+      <div class="card">
+        <h2>实时预览</h2>
+        <div class="video-box"><img id="videoFeed" src="/video_feed" alt="preview" /></div>
+      </div>
+
+      <div class="card">
+        <h2>rPPG 波形 / 频谱</h2>
+        <div class="canvas-label">脉搏波（<span id="waveMethod">POS</span>）</div>
+        <canvas id="waveCanvas" width="600" height="90"></canvas>
+        <div class="canvas-label">频谱（峰值 <span id="peakBpm">--</span> BPM）</div>
+        <canvas id="specCanvas" width="600" height="90"></canvas>
+      </div>
+    </div>
+
+    <!-- 右列：控制 + 读数 + 会话列表 -->
+    <div>
+      <div class="card">
+        <h2>摄像头</h2>
+        <div class="row">
+          <label>设备</label>
+          <select id="cameraSelect"><option value="0">摄像头 0</option></select>
+          <button id="refreshCams" class="secondary">扫描</button>
+        </div>
+        <div class="row">
+          <label>分辨率</label>
+          <input type="number" id="camW" value="640" />
+          <span style="color:var(--muted)">×</span>
+          <input type="number" id="camH" value="480" />
+          <label>FPS</label>
+          <input type="number" id="camFps" value="30" />
+        </div>
+        <div class="row">
+          <button id="startCam">开启摄像头</button>
+          <button id="stopCam" class="secondary">关闭</button>
+          <button id="resetSig" class="secondary">重置信号</button>
+        </div>
+        <div class="meta" id="camMeta">未开启。</div>
+      </div>
+
+      <div class="card">
+        <h2>在线心率推理</h2>
+        <div class="row">
+          <div class="checkbox-row">
+            <input type="checkbox" id="inferToggle" checked />
+            <label for="inferToggle">启用推理</label>
+          </div>
+          <label>显示算法</label>
+          <select id="methodSelect">
+            <option value="pos">POS</option>
+            <option value="chrom">CHROM</option>
+          </select>
+        </div>
+        <div class="bpm-grid">
+          <div class="bpm-cell pos">
+            <div class="name">POS</div>
+            <div><span class="val pos" id="posBpm">--</span><span class="unit">BPM</span></div>
+            <div class="confbar"><div id="posConf"></div></div>
+          </div>
+          <div class="bpm-cell chrom">
+            <div class="name">CHROM</div>
+            <div><span class="val chrom" id="chromBpm">--</span><span class="unit">BPM</span></div>
+            <div class="confbar"><div id="chromConf"></div></div>
+          </div>
+        </div>
+        <div class="meta" id="inferMeta">等待信号积累（约 10-15 秒）…</div>
+      </div>
+
+      <div class="card">
+        <h2>血氧仪参考（康泰 CMS50E）</h2>
+        <div class="row">
+          <button id="startOxi">连接血氧仪</button>
+          <button id="stopOxi" class="secondary">断开</button>
+          <span id="oxiPill" class="pill off">未连接</span>
+        </div>
+        <div class="bpm-grid">
+          <div class="bpm-cell chrom">
+            <div class="name">SpO₂</div>
+            <div><span class="val chrom" id="spo2Val">--</span><span class="unit">%</span></div>
+          </div>
+          <div class="bpm-cell pos">
+            <div class="name">脉率 (参考)</div>
+            <div><span class="val pos" id="prVal">--</span><span class="unit">BPM</span></div>
+          </div>
+        </div>
+        <div class="meta" id="oxiMeta">未连接。插入手指后可作为 rPPG 心率的参考真值。</div>
+        <div class="canvas-label" style="margin-top:12px">脉搏波（血氧仪实时）</div>
+        <canvas id="plethCanvas" width="600" height="80"></canvas>
+      </div>
+
+      <div class="card">
+        <h2>蓝牙心率带（Polar OH1）</h2>
+        <div class="row">
+          <button id="startBle">连接 OH1</button>
+          <button id="stopBle" class="secondary">断开</button>
+          <span id="blePill" class="pill off">未连接</span>
+        </div>
+        <div class="bpm-grid">
+          <div class="bpm-cell pos">
+            <div class="name">心率 (OH1)</div>
+            <div><span class="val pos" id="bleHr">--</span><span class="unit">BPM</span></div>
+          </div>
+          <div class="bpm-cell chrom">
+            <div class="name">RR 间期</div>
+            <div><span class="val chrom" id="bleRr" style="font-size:22px">--</span><span class="unit">ms</span></div>
+          </div>
+        </div>
+        <div class="meta" id="bleMeta">未连接。戴上臂带激活后连接（勿被手机 App 占用）。</div>
+      </div>
+
+      <div class="card">
+        <h2>三路心率对照</h2>
+        <div class="meta" id="cmpMeta">连接任意参考设备后，与 rPPG 实时对照差值。</div>
+      </div>
+
+      <div class="card">
+        <h2>数据采集</h2>
+        <div class="row">
+          <label>受试者</label>
+          <input type="text" id="subject" value="subject01" />
+          <div class="checkbox-row">
+            <input type="checkbox" id="saveFrames" checked />
+            <label for="saveFrames">无损PNG帧</label>
+          </div>
+        </div>
+        <div class="row">
+          <label>环境</label>
+          <input type="text" id="environment" placeholder="如 白天/日光灯/静止" style="flex:1" />
+        </div>
+        <div class="row">
+          <label>备注</label>
+          <input type="text" id="notes" placeholder="可选" style="flex:1" />
+        </div>
+        <div class="row">
+          <button id="startRec">开始录制</button>
+          <button id="stopRec" class="danger">停止录制</button>
+          <span id="recPill" class="pill off">未录制</span>
+        </div>
+        <div class="meta" id="recMeta"></div>
+        <div class="hint">
+          保存为 UBFC-rPPG 风格：frames + timestamps.csv + ground_truth.txt + metadata.json。
+          连接 CMS50E 时额外保存 ppg_raw.csv 与 ppg_30hz.csv；未连接接触式设备时真值回退为 rPPG 占位。
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>已采集会话</h2>
+        <table>
+          <thead><tr><th>会话</th><th>受试者</th><th>帧数</th><th>时长(s)</th><th>fps</th></tr></thead>
+          <tbody id="sessionRows"><tr><td colspan="5" style="color:var(--muted)">暂无</td></tr></tbody>
+        </table>
+        <button id="refreshSessions" class="secondary" style="margin-top:10px">刷新列表</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
