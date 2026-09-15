@@ -1,0 +1,8 @@
+# CamHeartBeat Web data-collection platform without CMS50E/BLE extras.
+# Use this when only camera preview, rPPG, timestamps, ground_truth, and optional video/PNG saving are needed.
+
+flask>=3.0,<4.0
+opencv-python>=4.8,<4.12
+numpy>=1.23,<3.0
+scipy>=1.10,<2.0
+imageio-ffmpeg>=0.4,<1.0
