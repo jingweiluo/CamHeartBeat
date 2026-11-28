@@ -5,6 +5,7 @@
 浏览器通过 MJPEG 看实时画面，通过 REST 轮询拿 BPM / 波形。
 """
 import os
+import re
 import sys
 import threading
 import time
@@ -13,7 +14,7 @@ from datetime import datetime
 
 import cv2
 import numpy as np
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_HERE)
@@ -423,7 +424,7 @@ class Engine:
         return r.get("spo2") if r.get("finger") else None
 
     def set_vitals_subject(self, subject):
-        self.vitals_subject = (subject or "").strip() or None
+        self.vitals_subject = _safe_subject(subject) or None
         if self.vitals is not None:
             self.vitals.set_subject(self.vitals_subject)
 
@@ -756,6 +757,21 @@ def api_ble_stop():
     return jsonify({"ok": True})
 
 
+_SUBJECT_RE = re.compile(r"[^0-9A-Za-z_\-一-鿿]")
+
+
+def _safe_subject(value):
+    """受试者名只保留字母数字、下划线、连字符和汉字（防 CSV 公式注入 / 路径问题），最长 64。"""
+    return _SUBJECT_RE.sub("", str(value or "").strip())[:64]
+
+
+def _vitals_json():
+    """/api/vitals/* 只接受 application/json：跨站页面无法在不经预检的情况下伪造这类请求（防 CSRF）。"""
+    if not request.is_json:
+        abort(415)
+    return request.get_json(silent=True) or {}
+
+
 def _bp_pair(data, required=True):
     try:
         sbp, dbp = float(data.get("sbp")), float(data.get("dbp"))
@@ -770,16 +786,16 @@ def _bp_pair(data, required=True):
 
 @app.route("/api/vitals/subject", methods=["POST"])
 def api_vitals_subject():
-    data = request.get_json(force=True, silent=True) or {}
-    engine.set_vitals_subject(data.get("subject"))
+    data = _vitals_json()
+    engine.set_vitals_subject(_safe_subject(data.get("subject")))
     return jsonify({"ok": True, "subject": engine.vitals_subject})
 
 
 @app.route("/api/vitals/calibrate", methods=["POST"])
 def api_vitals_calibrate():
     """个体校准：填入袖带测得的 SBP/DBP，锁定当前（最近 30 s）模型均值作为基线。"""
-    data = request.get_json(force=True, silent=True) or {}
-    subject = (data.get("subject") or "").strip()
+    data = _vitals_json()
+    subject = _safe_subject(data.get("subject"))
     if not subject:
         return jsonify({"ok": False, "error": "请先填写受试者"}), 400
     try:
@@ -795,8 +811,8 @@ def api_vitals_calibrate():
 
 @app.route("/api/vitals/calibration/clear", methods=["POST"])
 def api_vitals_calibration_clear():
-    data = request.get_json(force=True, silent=True) or {}
-    subject = (data.get("subject") or engine.vitals_subject or "").strip()
+    data = _vitals_json()
+    subject = _safe_subject(data.get("subject")) or engine.vitals_subject or ""
     engine.vitals_calibration.clear(subject)
     return jsonify({"ok": True, "subject": subject})
 
@@ -804,8 +820,8 @@ def api_vitals_calibration_clear():
 @app.route("/api/vitals/reference", methods=["POST"])
 def api_vitals_reference():
     """记录一次参考测量（袖带血压 + 血氧仪读数）与当时的视频估计，追加到 data/vitals_reference_log.csv。"""
-    data = request.get_json(force=True, silent=True) or {}
-    subject = (data.get("subject") or "").strip()
+    data = _vitals_json()
+    subject = _safe_subject(data.get("subject"))
     if not subject:
         return jsonify({"ok": False, "error": "请先填写受试者"}), 400
     try:
