@@ -64,10 +64,10 @@ class Engine:
         self.vitals_error = None
 
     # ---- 摄像头 ----
-    def start_camera(self, index, width, height, fps, kind=CAMERA_KIND_UVC):
+    def start_camera(self, index, width, height, fps, kind=CAMERA_KIND_UVC, path=None):
         self.stop_camera()
         # 摄像头打开（可能阻塞数秒）与 YuNet 模型加载并行，缩短启动时间
-        camera = create_camera(kind=kind, index=index, width=width, height=height, fps=fps)
+        camera = create_camera(kind=kind, index=index, width=width, height=height, fps=fps, path=path)
         cam_exc = []
 
         def _open():
@@ -621,6 +621,7 @@ def api_camera_start():
             height=int(data.get("height", 480)),
             fps=int(data.get("fps", 30)),
             kind=data.get("kind", CAMERA_KIND_UVC),
+            path=data.get("path"),
         )
     except Exception as exc:  # noqa: BLE001
         return jsonify({"ok": False, "error": str(exc)}), 400

@@ -4,7 +4,9 @@
     BP  : BP_raw.npz       输入 = 人脸 4x4 分块 RGB 均值 / 255         -> (SBP, DBP) mmHg
     SpO2: SpO2_relative.npz 输入 = 100*(x - 窗均值)/max(窗均值, 1)      -> SpO2 %
 输入构造与训练完全一致：
-    1. Haar 最大人脸框，中心不变放大 1.5 倍（同训练数据 run_pipeline.face_roi），框在一段内固定；
+    1. 人脸框同训练数据 run_pipeline.face_roi（Haar 最大人脸框，中心不变放大 1.5 倍）；车机上 Haar 漏检多，
+       漏检或框到别处时用 YuNet 补（按 VV 上拟合的比例换算成 Haar 尺度）；
+       轻微抖动沿用原框，单次漏检沿用上一个框；
     2. 框内裁剪 -> INTER_AREA 缩放到 128x128 -> RGB -> 4x4 分块均值（16 块 x 3 通道）；
     3. 按 30 Hz 网格取最近帧，160 帧（5.33 s）为一窗，得到 [3, 16, 160] 时空图。
 血压按指标要求做个体校准：输出 = 袖带值 + (当前模型均值 - 校准时模型均值)。
@@ -36,9 +38,9 @@ WIN = 160
 CROP = 128
 DETECT_INTERVAL_S = 1.0     # Haar 检测间隔
 ESTIMATE_INTERVAL_S = 1.0   # 每秒出一窗
-FACE_LOST_S = 1.5           # 超过该时间无脸则清空缓冲
-BOX_SWITCH_IOU = 0.6        # 新框与当前框 IoU 低于此值才换框（并清空缓冲，避免窗内跳变）
-MAX_GAP_S = 0.25            # 窗内相邻帧最大间隔，超过视为断流
+FACE_LOST_S = 5.0           # 连续这么久检不到脸才清空缓冲（Haar 单次漏检时沿用上一个框）
+BOX_SWITCH_IOU = 0.3        # 新框与当前框 IoU 低于此值（明显移动）才换框并清空缓冲；轻微抖动沿用原框
+MAX_GAP_S = 0.5             # 窗内相邻帧最大间隔，超过视为断流
 BP_AVG_S = 30.0             # 血压按最近 30 s 的窗平均
 SPO2_AVG_S = 10.0           # 血氧按最近 10 s 的窗平均
 MIN_CALIB_WINDOWS = 5       # 校准至少需要的窗数
@@ -125,6 +127,69 @@ def face_box_haar(frame_bgr):
             min(w, int(cx + .75 * bw)), min(h, int(cy + .75 * bh)))
 
 
+# YuNet 框 -> 训练用 Haar 框的换算（在 VV-small 6 段开发视频 180 对检测上拟合：
+# Haar 边长 = 1.052 * sqrt(YuNet 宽*高)，中心偏移 dx=-0.011、dy=-0.009 个 Haar 边长）。
+# 车机摄像头上 Haar 检出率只有 37%~87%，YuNet 为 100%，所以 Haar 漏检时用 YuNet 补。
+YUNET_MODEL = os.path.join(_PARENT, "models", "face_detection_yunet_2023mar.onnx")
+YUNET_TO_HAAR = dict(k=1.052, dx=-0.011, dy=-0.009)
+
+
+class FaceBoxDetector:
+    """返回与训练一致的人脸框 (x1, y1, x2, y2)：Haar 尺度的方框、中心不变放大 1.5 倍。"""
+
+    def __init__(self, yunet_model=YUNET_MODEL):
+        self.yunet_model = yunet_model
+        self._yunet = None
+        self._size = None
+        self.yunet_ok = os.path.exists(yunet_model)
+        self.last_source = None
+
+    def _yunet_faces(self, frame_bgr):
+        h, w = frame_bgr.shape[:2]
+        if self._yunet is None or self._size != (w, h):
+            self._yunet = cv2.FaceDetectorYN.create(self.yunet_model, "", (w, h), 0.6, 0.3, 5000)
+            self._size = (w, h)
+        _, faces = self._yunet.detect(frame_bgr)
+        return [] if faces is None else faces
+
+    def detect(self, frame_bgr, prefer=None):
+        """先用 Haar（与训练完全一致）；Haar 漏检或框到别处（与当前框不重叠）时用 YuNet 补。"""
+        haar = face_box_haar(frame_bgr)
+        if haar is not None and (prefer is None or _iou(haar, prefer) >= BOX_SWITCH_IOU):
+            self.last_source = "haar"
+            return haar
+        yn = self._detect_yunet(frame_bgr, prefer)
+        if yn is not None:
+            self.last_source = "yunet"
+            return yn
+        self.last_source = "haar" if haar is not None else None
+        return haar
+
+    def _detect_yunet(self, frame_bgr, prefer=None):
+        h, w = frame_bgr.shape[:2]
+        if self.yunet_ok:
+            try:
+                faces = self._yunet_faces(frame_bgr)
+            except Exception:  # noqa: BLE001  OpenCV 版本不支持时退回 Haar
+                self.yunet_ok, faces = False, []
+            boxes = []
+            for f in faces:
+                x, y, bw, bh = (float(v) for v in f[:4])
+                side = YUNET_TO_HAAR["k"] * np.sqrt(max(bw * bh, 1.0))
+                cx = x + bw / 2 + YUNET_TO_HAAR["dx"] * side
+                cy = y + bh / 2 + YUNET_TO_HAAR["dy"] * side
+                boxes.append((max(0, int(cx - .75 * side)), max(0, int(cy - .75 * side)),
+                              min(w, int(cx + .75 * side)), min(h, int(cy + .75 * side))))
+            boxes = [b for b in boxes if b[2] - b[0] >= 16 and b[3] - b[1] >= 16]
+            if boxes:
+                if prefer is not None:   # 多张脸时跟踪当前这张，而不是跳到最大的那张
+                    best = max(boxes, key=lambda b: _iou(b, prefer))
+                    if _iou(best, prefer) > 0:
+                        return best
+                return max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+        return None
+
+
 def block_means(frame_bgr, box):
     x1, y1, x2, y2 = box
     crop = cv2.cvtColor(cv2.resize(frame_bgr[y1:y2, x1:x2], (CROP, CROP), interpolation=cv2.INTER_AREA),
@@ -184,6 +249,7 @@ class VitalsEstimator:
         self.calibration = calibration or CalibrationStore()
         self.subject = None
         self._lock = threading.Lock()
+        self.detector = FaceBoxDetector()
         self._box = None
         self._last_detect = -1e9
         self._last_face = -1e9
@@ -191,22 +257,28 @@ class VitalsEstimator:
         self._t = deque()
         self._b = deque()
         self.windows = deque()      # (mono, wall, sbp, dbp, spo2, ref_spo2)
+        self._detects = deque()     # (mono, hit) 最近 30 s 的检测结果，用于显示命中率
         self.status_note = "等待人脸"
 
     # ---- 帧输入 ----
     def update(self, frame_bgr, ts_mono, ref_spo2=None):
         if ts_mono - self._last_detect >= DETECT_INTERVAL_S:
             self._last_detect = ts_mono
-            box = face_box_haar(frame_bgr)
+            box = self.detector.detect(frame_bgr, prefer=self._box)
+            self._detects.append((ts_mono, box is not None))
+            while self._detects and ts_mono - self._detects[0][0] > 30:
+                self._detects.popleft()
             if box is not None:
                 self._last_face = ts_mono
                 if self._box is None or _iou(box, self._box) < BOX_SWITCH_IOU:
                     self._box = box
-                    self._clear_buffer("人脸框更新，重新积累")
+                    self._clear_buffer("人脸位置变化较大，重新积累")
         if self._box is None or ts_mono - self._last_face > FACE_LOST_S:
             if self._box is not None:
                 self._box = None
-                self._clear_buffer("人脸丢失")
+                self._clear_buffer(f"超过 {FACE_LOST_S:g} s 未检测到人脸，已清空")
+            elif not self._detects or not any(h for _, h in self._detects):
+                self.status_note = "未检测到人脸（请正对摄像头，保证光照）"
             return
         self._t.append(ts_mono)
         self._b.append(block_means(frame_bgr, self._box))
@@ -240,7 +312,11 @@ class VitalsEstimator:
         self._last_estimate = ts_mono
         blocks = self._window(ts_mono)
         if blocks is None:
-            self.status_note = "积累中（需约 5.3 s 连续人脸）"
+            span = self._t[-1] - self._t[0] if len(self._t) > 1 else 0.0
+            if span >= (WIN - 1) / FS:
+                self.status_note = f"画面断流（帧间隔 > {MAX_GAP_S:g} s），等待连续画面"
+            else:
+                self.status_note = f"积累中 {span:.1f}/{WIN / FS:.1f} s"
             return
         sbp, dbp = self.bp_net(stmap_raw(blocks)[None])[0]
         spo2 = float(self.spo2_net(stmap_relative(blocks)[None])[0, 0])
@@ -298,7 +374,10 @@ class VitalsEstimator:
         m = self.model_bp()
         s = self.model_spo2()
         cal = self.calibration.get(self.subject) if self.subject else None
+        det = list(self._detects)
         out = {
+            "detect_rate": round(sum(h for _, h in det) / len(det), 2) if det else None,
+            "detector": self.detector.last_source,
             "subject": self.subject,
             "status": self.status_note,
             "face": self._box is not None,

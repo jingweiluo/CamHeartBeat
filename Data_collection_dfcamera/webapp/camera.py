@@ -14,12 +14,16 @@ import cv2
 CAMERA_KIND_UVC = "uvc"
 CAMERA_KIND_CAR_WINDOW = "car_window"
 CAMERA_KIND_DOTHINKEY = "dothinkey"
-CAMERA_KINDS = (CAMERA_KIND_UVC, CAMERA_KIND_CAR_WINDOW, CAMERA_KIND_DOTHINKEY)
+CAMERA_KIND_FILE = "file"   # 视频文件（离线测试，无摄像头时用）
+CAMERA_KINDS = (CAMERA_KIND_UVC, CAMERA_KIND_CAR_WINDOW, CAMERA_KIND_DOTHINKEY, CAMERA_KIND_FILE)
 
 
 def create_camera(kind=CAMERA_KIND_UVC, index=0, width=640, height=480, fps=30, **kwargs):
     """按来源创建采集对象；返回对象统一实现 start/stop/read/info/is_running 及录制回调接口。"""
     kind = (kind or CAMERA_KIND_UVC).lower()
+    path = kwargs.pop("path", None)   # 只有视频文件来源用到，不能传给其他采集类
+    if kind == CAMERA_KIND_FILE:
+        return VideoFileCamera(path=path, width=width, height=height, fps=fps)
     if kind == CAMERA_KIND_CAR_WINDOW:
         from webapp.car_window import CarWindowCamera
         return CarWindowCamera(index=index, width=width, height=height, fps=fps, **kwargs)
@@ -197,6 +201,135 @@ class CameraWorker:
             "frame_count": self._frame_count,
             "error": self._error,
             "open_attempts": list(getattr(self, "_open_attempts", [])),
+        }
+
+
+class VideoFileCamera:
+    """离线测试用：把视频文件按原帧率实时循环播放，接口与 CameraWorker 相同（没有摄像头时也能跑通整个平台）。"""
+
+    def __init__(self, path, width=640, height=480, fps=30, loop=True):
+        self.path = str(path or "").strip().strip('"')
+        self.req_width = int(width)
+        self.req_height = int(height)
+        self.req_fps = int(fps)
+        self.loop = loop
+        self._cap = None
+        self._thread = None
+        self._running = False
+        self._lock = threading.Lock()
+        self._latest_frame = None
+        self._latest_wall = None
+        self._latest_mono = None
+        self._fps_smooth = 0.0
+        self._frame_count = 0
+        self._src_fps = None
+        self._error = None
+        self._record_callback = None
+        self._callback_lock = threading.Lock()
+
+    def start(self):
+        if not self.path:
+            raise RuntimeError("请填写视频文件路径")
+        # cv2.VideoCapture 在 Windows 上打不开非 ASCII 路径时给出明确提示
+        self._cap = cv2.VideoCapture(self.path)
+        if not self._cap.isOpened():
+            raise RuntimeError(f"无法打开视频文件（路径需为英文且存在）: {self.path}")
+        fps = self._cap.get(cv2.CAP_PROP_FPS)
+        self._src_fps = fps if 1 <= fps <= 240 else float(self.req_fps or 30)
+        self._running = True
+        self._thread = threading.Thread(target=self._loop, name="video-file", daemon=True)
+        self._thread.start()
+
+    def _loop(self):
+        interval = 1.0 / self._src_fps
+        next_t = time.perf_counter()
+        last = None
+        while self._running:
+            ok, frame = self._cap.read()
+            if not ok:
+                if not self.loop:
+                    self._error = "视频已播放完"
+                    break
+                self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                continue
+            if self.req_width > 0 and self.req_height > 0 and frame.shape[1::-1] != (self.req_width, self.req_height):
+                frame = cv2.resize(frame, (self.req_width, self.req_height), interpolation=cv2.INTER_AREA)
+            next_t += interval
+            delay = next_t - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            else:
+                next_t = time.perf_counter()
+            now_mono = time.perf_counter()
+            now_wall = time.time()
+            if last is not None:
+                inst = 1.0 / max(1e-6, now_mono - last)
+                self._fps_smooth = 0.9 * self._fps_smooth + 0.1 * inst if self._fps_smooth else inst
+            last = now_mono
+            with self._lock:
+                self._latest_frame = frame
+                self._latest_wall = now_wall
+                self._latest_mono = now_mono
+                self._frame_count += 1
+                frame_id = self._frame_count
+            with self._callback_lock:
+                callback = self._record_callback
+            if callback is not None:
+                try:
+                    callback(frame.copy(), now_wall, now_mono, frame_id)
+                except Exception as exc:  # noqa: BLE001
+                    self._error = f"录制投递失败: {exc}"
+
+    def stop(self):
+        self._running = False
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
+        self.clear_record_callback()
+        with self._lock:
+            self._latest_frame = None
+
+    def read(self):
+        with self._lock:
+            if self._latest_frame is None:
+                return None, None, None, None
+            return self._latest_frame.copy(), self._latest_wall, self._latest_mono, self._frame_count
+
+    def latest_meta(self):
+        with self._lock:
+            return self._latest_wall, self._latest_mono, self._frame_count
+
+    def set_record_callback(self, callback):
+        with self._callback_lock:
+            self._record_callback = callback
+
+    def clear_record_callback(self):
+        self.set_record_callback(None)
+
+    def is_running(self):
+        return self._running
+
+    def info(self):
+        h = w = None
+        with self._lock:
+            if self._latest_frame is not None:
+                h, w = self._latest_frame.shape[:2]
+        return {
+            "kind": CAMERA_KIND_FILE,
+            "path": self.path,
+            "running": self._running,
+            "req_width": self.req_width,
+            "req_height": self.req_height,
+            "req_fps": self.req_fps,
+            "actual_width": w,
+            "actual_height": h,
+            "actual_fps": self._src_fps,
+            "measured_fps": round(self._fps_smooth, 2),
+            "frame_count": self._frame_count,
+            "error": self._error,
         }
 
 

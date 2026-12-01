@@ -40,7 +40,12 @@
             <option value="uvc">USB/UVC 摄像头</option>
             <option value="car_window">车机摄像头(窗口采集)</option>
             <option value="dothinkey">车机摄像头(度信 SDK)</option>
+            <option value="file">视频文件（离线测试）</option>
           </select>
+        </div>
+        <div class="row" id="videoPathRow" style="display:none">
+          <label>文件</label>
+          <input type="text" id="videoPath" placeholder="视频完整路径（英文路径），循环播放" style="flex:1" />
         </div>
         <div class="row">
           <label>设备</label>
@@ -95,7 +100,7 @@
         <h2>血压 / 血氧（视频估计）</h2>
         <div class="bpm-grid">
           <div class="bpm-cell pos">
-            <div class="name">血压（校准后）</div>
+            <div class="name" id="bpLabel">血压</div>
             <div><span class="val pos" id="bpVal">--/--</span><span class="unit">mmHg</span></div>
           </div>
           <div class="bpm-cell chrom">

@@ -28,10 +28,12 @@ function populateCameraSelect() {
   const kind = $("camKind").value;
   const sel = $("cameraSelect");
   sel.innerHTML = "";
-  if (kind === "dothinkey" || kind === "car_window") {
+  $("videoPathRow").style.display = kind === "file" ? "" : "none";
+  if (kind === "dothinkey" || kind === "car_window" || kind === "file") {
     const o = document.createElement("option");
     o.value = "0";
-    o.textContent = kind === "dothinkey" ? "车机摄像头(度信 SDK)" : "车机预览窗口(dtTest.exe)";
+    o.textContent = kind === "dothinkey" ? "车机摄像头(度信 SDK)"
+      : (kind === "file" ? "视频文件" : "车机预览窗口(dtTest.exe)");
     sel.appendChild(o);
     sel.disabled = true;
   } else {
@@ -73,8 +75,9 @@ async function startCamera() {
       width: parseInt($("camW").value, 10),
       height: parseInt($("camH").value, 10),
       fps: parseInt($("camFps").value, 10),
+      path: kind === "file" ? ($("videoPath").value || "").trim() : undefined,
     });
-    toast("摄像头已开启");
+    toast(kind === "file" ? "视频文件已开始播放" : "摄像头已开启");
   } catch (e) { toast(e.message); }
 }
 
@@ -237,13 +240,20 @@ function renderVitals(v) {
   const n1 = (x) => (x == null ? "--" : x.toFixed(0));
   if (v.sbp != null) {
     $("bpVal").textContent = `${n1(v.sbp)}/${n1(v.dbp)}`;
+    $("bpLabel").textContent = "血压（已校准）";
+  } else if (v.model_sbp != null) {
+    // 未校准时也显示模型原始值，避免一直是 --/--
+    $("bpVal").textContent = `${n1(v.model_sbp)}/${n1(v.model_dbp)}`;
+    $("bpLabel").textContent = "血压（未校准，仅模型值）";
   } else {
     $("bpVal").textContent = "--/--";
+    $("bpLabel").textContent = "血压";
   }
   $("vSpo2Val").textContent = v.spo2 == null ? "--" : v.spo2.toFixed(1);
   const parts = [];
   if (v.error) parts.push(v.error);
   if (v.status) parts.push(v.status);
+  if (v.detect_rate != null) parts.push(`人脸检出 ${(v.detect_rate * 100).toFixed(0)}%`);
   if (v.subject) parts.push(`受试者 ${v.subject}`);
   if (v.model_sbp != null) parts.push(`模型原始 ${v.model_sbp.toFixed(0)}/${v.model_dbp.toFixed(0)}（${v.bp_windows} 窗）`);
   const c = v.calibration;
@@ -270,7 +280,7 @@ async function pollStatus() {
     if (st.camera) {
       const c = st.camera;
       const kindLabel = c.kind === "dothinkey" ? "车机(度信)"
-        : (c.kind === "car_window" ? "车机(窗口)" : "UVC");
+        : (c.kind === "car_window" ? "车机(窗口)" : (c.kind === "file" ? "视频文件" : "UVC"));
       const srcInfo = c.native_width
         ? ` · 抓取源 ${c.native_width}×${c.native_height}(${c.capture_method || ""})`
         : "";
