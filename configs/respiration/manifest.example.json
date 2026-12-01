@@ -1,0 +1,21 @@
+{
+  "notes": "Template only: verify fields against server audit. Null rates/keys and sync_confirmed=false deliberately prevent accidental training.",
+  "records": [
+    {
+      "dataset": "physdrive",
+      "subject": "physdrive:AMH1",
+      "session": "AS_RGB",
+      "video": "/data/bp_estimation/PhysDrive/AMH1/AS/RGB.mp4",
+      "video_fs": 30,
+      "video_time_assumption": "frame_index/fs",
+      "video_is_face_crop": false,
+      "face_scale": 1.5,
+      "face_detection_mode": "static",
+      "resp": "/data/bp_estimation/PhysDrive/AMH1/AS/Label/RESP.mat",
+      "resp_fs": null,
+      "resp_key": null,
+      "resp_offset_s": 0,
+      "sync_confirmed": false
+    }
+  ]
+}

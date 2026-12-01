@@ -1,0 +1,18 @@
+{
+  "route": "video",
+  "index": "runs/respiration/cache/index.json",
+  "output": "runs/respiration/route2_mttscan",
+  "window_s": 32,
+  "stride_s": 5,
+  "low_bpm": 6,
+  "high_bpm": 36,
+  "epochs": 40,
+  "patience": 8,
+  "batch_size": 1,
+  "lr": 0.0001,
+  "bvp_weight": 0.0,
+  "frame_depth": 20,
+  "seed": 42,
+  "device": "auto",
+  "num_workers": 0
+}

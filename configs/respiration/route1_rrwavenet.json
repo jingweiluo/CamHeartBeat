@@ -1,0 +1,16 @@
+{
+  "route": "rppg",
+  "index": "runs/respiration/cache/index.json",
+  "output": "runs/respiration/route1_rrwavenet",
+  "window_s": 32,
+  "stride_s": 5,
+  "low_bpm": 6,
+  "high_bpm": 36,
+  "epochs": 40,
+  "patience": 8,
+  "batch_size": 8,
+  "lr": 0.001,
+  "seed": 42,
+  "device": "auto",
+  "num_workers": 0
+}
