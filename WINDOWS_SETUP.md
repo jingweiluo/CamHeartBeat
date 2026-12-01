@@ -11,7 +11,7 @@ git clone -b dev https://github.com/jingweiluo/CamHeartBeat.git
 ## 安装内容
 
 - 首次没有项目环境时，从 Python 官方 NuGet 包下载并校验 64 位 Python 3.12.10，放入 `Data_collection/.runtime/`。无需修改系统 PATH；已有兼容的项目虚拟环境会继续使用。
-- 在 `Data_collection/.venv/` 安装 `requirements-platform.txt`：Flask、OpenCV、NumPy、SciPy、hidapi、bleak、pyserial 和 imageio-ffmpeg。依赖文件变化或模块缺失时会自动重新安装。
+- 在 `Data_collection/.venv/` 安装 `requirements-platform.txt`：Flask、OpenCV、NumPy、SciPy、PyTorch、torchvision、timm、einops、hidapi、bleak、pyserial 和 imageio-ffmpeg。视觉呼吸模型需要深度学习依赖，首次下载较大；依赖文件变化或模块缺失时会自动重新安装。
 - 项目和用户目录可以包含中文及空格。模型权重随仓库提供，不需额外下载。首次准备环境需要可访问 NuGet 和 PyPI；无网络时可使用此前已完成的环境。
 
 ## 设备与常见问题

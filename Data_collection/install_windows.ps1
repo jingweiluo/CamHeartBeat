@@ -116,9 +116,9 @@ Write-Host "Installing project dependencies..."
 & $PyExe -I -X utf8 -m pip install --disable-pip-version-check -r $Requirements
 if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed. Check the network and retry." }
 if ($NoHardware) {
-  $Imports = "import flask,cv2,numpy,scipy,imageio_ffmpeg"
+  $Imports = "import flask,cv2,numpy,scipy,imageio_ffmpeg,torch,torchvision,timm,einops"
 } else {
-  $Imports = "import flask,cv2,numpy,scipy,imageio_ffmpeg,hid,bleak,serial"
+  $Imports = "import flask,cv2,numpy,scipy,imageio_ffmpeg,hid,bleak,serial,torch,torchvision,timm,einops"
 }
 & $PyExe -I -X utf8 -c $Imports
 if ($LASTEXITCODE -ne 0) { throw "Installed dependencies could not be imported." }

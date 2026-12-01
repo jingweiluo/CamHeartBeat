@@ -199,7 +199,14 @@ def _write_frames(video, directory, source_times, target, face_crop, face_scale=
     selected = np.where(target-source_times[right-1] <= source_times[right]-target, right-1, right)
     frames = np.lib.format.open_memmap(directory/'frames.npy', mode='w+', dtype=np.uint8,
                                        shape=(len(target), 128, 128, 3))
-    detector = None if face_crop else cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
+    detector = None
+    if not face_crop:
+        # OpenCV's filename loader can fail on Windows paths containing Chinese characters.
+        cascade = Path(cv2.data.haarcascades) / 'haarcascade_frontalface_default.xml'
+        storage = cv2.FileStorage(cascade.read_text(encoding='utf-8'), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+        detector = cv2.CascadeClassifier()
+        if not detector.read(storage.getFirstTopLevelNode()):
+            raise ValueError(f'Cannot load Haar cascade: {cascade}')
     capture = cv2.VideoCapture(str(video))
     source_index = output_index = 0
     static_box = None

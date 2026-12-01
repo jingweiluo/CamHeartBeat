@@ -190,7 +190,8 @@ def test_disabling_inference_cannot_be_overwritten_by_an_inflight_frame(monkeypa
             assert release.wait(3)
         return original(rgb, timestamp, enabled)
     engine.respiration.update = delayed
-    engine.processor = SimpleNamespace(update=lambda *_args, **_kwargs: _rgb(1), respiration_face_detected=True)
+    engine.processor = SimpleNamespace(update=lambda *_args, **_kwargs: _rgb(1), respiration_face_detected=True,
+                                       overlay_geometry=lambda: (None, None))
     frames = iter([(np.zeros((4, 4, 3)), 1.0, 1.0, 1)])
     engine.camera = SimpleNamespace(read=lambda: next(frames, (None, None, None, None)))
     engine._remember_frame_rgb = lambda *_: None
@@ -223,7 +224,8 @@ def test_stopped_camera_ignores_a_late_frame():
         begun.set()
         assert release.wait(5)
         return _rgb(1)
-    engine.processor = SimpleNamespace(update=delayed, respiration_face_detected=True)
+    engine.processor = SimpleNamespace(update=delayed, respiration_face_detected=True,
+                                       overlay_geometry=lambda: (None, None))
     frames = iter([(np.zeros((4, 4, 3)), 1.0, 1.0, 1)])
     engine.camera = SimpleNamespace(read=lambda: next(frames, (None, None, None, None)), stop=lambda: None)
     engine._remember_frame_rgb = lambda *_: None

@@ -26,7 +26,7 @@ if (-not $NeedsSetup) {
   $NeedsSetup = (Get-Content -Raw -LiteralPath $Stamp).Trim() -ne $ExpectedHash
 }
 if (-not $NeedsSetup) {
-  & $PyExe -I -X utf8 -c "import flask,cv2,numpy,scipy,imageio_ffmpeg,hid,bleak,serial" 2>$null
+  & $PyExe -I -X utf8 -c "import flask,cv2,numpy,scipy,imageio_ffmpeg,hid,bleak,serial,torch,torchvision,timm,einops" 2>$null
   $NeedsSetup = $LASTEXITCODE -ne 0
 }
 if ($NeedsSetup) {
