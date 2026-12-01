@@ -57,6 +57,17 @@ def test_vitals_frontend_displays_and_clears_values():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_camera_scan_does_not_interrupt_running_capture():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required for the frontend behavior test")
+    result = subprocess.run(
+        [node, str(ROOT / "tests" / "camera_ui_check.js"), str(ROOT / "Data_collection" / "webapp" / "static" / "app.js")],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_ported_models_match_source_outputs():
     from webapp import vitals
 

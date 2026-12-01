@@ -24,7 +24,9 @@ async function api(path, method = "GET", body = null) {
 // ---- 摄像头 ----
 async function scanCameras() {
   try {
-    const { cameras } = await api("/api/cameras");
+    const status = await api("/api/status");
+    const active = status.camera_on && status.camera;
+    const cameras = active ? [status.camera.index] : (await api("/api/cameras")).cameras;
     const sel = $("cameraSelect");
     sel.innerHTML = "";
     (cameras.length ? cameras : [0]).forEach((i) => {
@@ -33,7 +35,7 @@ async function scanCameras() {
       o.textContent = `摄像头 ${i}`;
       sel.appendChild(o);
     });
-    toast(`发现 ${cameras.length} 个摄像头`);
+    toast(active ? "摄像头运行中，关闭后可扫描其他设备" : `发现 ${cameras.length} 个摄像头`);
   } catch (e) { toast(e.message); }
 }
 
