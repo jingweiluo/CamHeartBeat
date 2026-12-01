@@ -19,15 +19,15 @@
 
 原分支有两条路线：RhythmFormer rPPG → RRWaveNet，以及 RhythmFormer 64 通道视觉特征 → TCN。两者均使用 30 Hz、32 秒窗口及 5 秒步长；`valid` 只表示输入和数值范围有效，不是准确度证明。原分支报告的开发集结果尚未证明优于常数基线。
 
-运行这两条路线需要下列文件；前端权重已包含在 `dev` 中，两份后端权重尚未提交到 GitHub。缺失后端时不会生成替代预测：
+运行这两条路线需要下列文件；前端和两份后端示例权重均包含在本代码版本中。获取项目时请确认包含本提交，并用 SHA256 核对文件：
 
 | 路径 | 作用 | SHA256 |
 | --- | --- | --- |
 | `PreTrainedModels/UBFC_cross_RhythmFormer.pth` | 原分支前端权重，已包含在仓库中 | `82221b2f574d94c94b2ddd9f80e725242b9e2ce1aa875a06c7afea964f94b656` |
-| `checkpoints/respiration/rppg_bidmc_fold1.pt` | RRWaveNet 示例权重，未提交到 GitHub | `a8cb51b8728637fd942a7d3fcc388105804e373b3542431cc5dbb95799bc89cd` |
-| `checkpoints/respiration/visual_short_fold1.pt` | 视觉 TCN 示例权重，未提交到 GitHub | `484d98c4a4f7b583e6af4ac3cd0d4a9bababa9ef16e709fc9b9f7368e403c12d` |
+| `checkpoints/respiration/rppg_bidmc_fold1.pt` | RRWaveNet 示例权重 | `a8cb51b8728637fd942a7d3fcc388105804e373b3542431cc5dbb95799bc89cd` |
+| `checkpoints/respiration/visual_short_fold1.pt` | 视觉 TCN 示例权重 | `484d98c4a4f7b583e6af4ac3cd0d4a9bababa9ef16e709fc9b9f7368e403c12d` |
 
-两份后端是原实验的第 1 折示例检查点，不是已完成验证的最终模型。视频推理会校验训练时的前端 SHA256、分块长度和步长；若检查点未保存这些信息，必须根据原实验溯源显式填写。两个路线的前端设置不一致时，应分别运行。以下示例中的 640/320 和 SHA256 仅适用于已核实使用该配置的权重：
+两份后端是原实验的第 1 折示例检查点，不是已完成验证的最终模型；其元数据标注为开发集复现，独立标注尚待确认。这两份文件未保存训练前端的 SHA256、分块长度及步长。视频推理要求根据原实验溯源显式填写这些参数；两个路线的前端设置不一致时，应分别运行。以下示例中的 640/320 和 SHA256 仅适用于已核实使用该配置的权重，不能仅凭示例认定训练配置已经核实：
 
 ```powershell
 .\Data_collection\.venv\Scripts\python.exe -m respiration infer-rppg --input path\to\rppg.npy --fs 30 --device cpu --output runs\rr_signal
