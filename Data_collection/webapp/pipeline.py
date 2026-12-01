@@ -62,6 +62,7 @@ class RppgProcessor:
         self._last_face_seen = 0.0
         self._last_estimate = 0.0
         self._last_mean_rgb = None
+        self.respiration_face_detected = False
 
     def reset(self):
         with self._lock:
@@ -71,6 +72,7 @@ class RppgProcessor:
             self._displayed_face = None
             self._roi_rects = None
             self._last_mean_rgb = None
+            self.respiration_face_detected = False
 
     def update(self, frame_bgr, ts_mono, estimate=True):
         """处理一帧。返回 (mean_rgb 或 None)，供录制端写真值。"""
@@ -78,6 +80,7 @@ class RppgProcessor:
         # 人脸检测（限频）
         if now - self._last_detection > self.detection_interval:
             detected = br.detect_face(frame_bgr, self.detector)
+            self.respiration_face_detected = detected is not None
             if detected is not None:
                 self._previous_face = detected
                 self._last_face_seen = now

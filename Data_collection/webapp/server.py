@@ -28,6 +28,7 @@ from webapp.oximeter import OximeterWorker, list_oximeters, hid_available  # noq
 from webapp.ble_hr import BleHrWorker, scan_hr_devices, ble_available  # noqa: E402
 from webapp.bcg import BCGWorker, list_bcg_ports, serial_available  # noqa: E402
 from webapp.vitals import VitalsEstimator, CalibrationStore  # noqa: E402
+from webapp.respiration import RespirationEstimator  # noqa: E402
 
 
 class Engine:
@@ -56,6 +57,8 @@ class Engine:
         self.vitals_calibration = CalibrationStore()
         self.vitals_subject = None
         self.vitals_error = None
+        self.respiration = RespirationEstimator()
+        self._respiration_control_lock = threading.Lock()
 
     # ---- 摄像头 ----
     def start_camera(self, index, width, height, fps):
@@ -121,22 +124,39 @@ class Engine:
             self.camera = None
         self.processor = None
         self.vitals = None
+        with self._respiration_control_lock:
+            if self.infer_enabled:
+                self.respiration.reset()
+            else:
+                self.respiration.update(None, 0, enabled=False)
         self._clear_frame_rgb_cache()
         with self._preview_lock:
             self._preview_jpeg = None
 
     def _loop(self):
+        camera = self.camera
+        processor = self.processor
         last_mono = None
-        while self._running and self.camera is not None:
-            frame, wall_ts, mono_ts, camera_frame_id = self.camera.read()
+        while self._running and camera is not None and self.camera is camera:
+            frame, wall_ts, mono_ts, camera_frame_id = camera.read()
             # 只处理新帧：引擎循环快于采集帧率时，避免重复喂入在线推理。
             if frame is None or mono_ts == last_mono:
                 time.sleep(0.003)
                 continue
             last_mono = mono_ts
-            if self.processor is not None:
-                mean_rgb = self.processor.update(frame, mono_ts, estimate=self.infer_enabled)
-                self._remember_frame_rgb(camera_frame_id, mean_rgb)
+            if processor is not None:
+                mean_rgb = processor.update(frame, mono_ts, estimate=self.infer_enabled)
+                with self._respiration_control_lock:
+                    if not self._running or self.camera is not camera or self.processor is not processor:
+                        break
+                    self._remember_frame_rgb(camera_frame_id, mean_rgb)
+                    try:
+                        resp_rgb = mean_rgb if processor.respiration_face_detected else None
+                        self.respiration.update(resp_rgb, mono_ts, enabled=self.infer_enabled)
+                    except Exception as exc:  # noqa: BLE001
+                        self.respiration.fail(exc)
+            if not self._running or self.camera is not camera:
+                break
             if self.vitals is not None and self.infer_enabled:
                 try:
                     self.vitals.update(frame, mono_ts, ref_spo2=self._oximeter_spo2())
@@ -390,15 +410,19 @@ class Engine:
     # ---- 状态 ----
     def status(self):
         bcg = self.bcg
+        with self._respiration_control_lock:
+            infer_enabled = self.infer_enabled
+            respiration = self.respiration.snapshot(now=time.perf_counter())
         st = {
             "camera_on": self.camera is not None and self.camera.is_running(),
-            "infer_enabled": self.infer_enabled,
+            "infer_enabled": infer_enabled,
             "display_method": self.display_method,
             "recording": self.recorder is not None,
             "oximeter_on": self.oximeter is not None and self.oximeter.is_running(),
             "ble_on": self.ble is not None and self.ble.is_running(),
             "bcg_on": bcg is not None and bcg.is_running(),
             "last_error": self._last_error,
+            "respiration": respiration,
         }
         if self.camera is not None:
             st["camera"] = self.camera.info()
@@ -475,8 +499,14 @@ def api_camera_stop():
 @app.route("/api/infer", methods=["POST"])
 def api_infer():
     data = request.get_json(force=True, silent=True) or {}
-    if "enabled" in data:
-        engine.infer_enabled = bool(data["enabled"])
+    with engine._respiration_control_lock:
+        if "enabled" in data:
+            was_enabled = engine.infer_enabled
+            engine.infer_enabled = bool(data["enabled"])
+            if engine.infer_enabled and not was_enabled:
+                engine.respiration.reset()
+            elif not engine.infer_enabled and was_enabled:
+                engine.respiration.update(None, 0, enabled=False)
     if "method" in data and data["method"] in br.RPPG_METHODS:
         engine.display_method = data["method"]
     return jsonify({"ok": True, "infer_enabled": engine.infer_enabled,
@@ -487,6 +517,11 @@ def api_infer():
 def api_reset():
     if engine.processor is not None:
         engine.processor.reset()
+    with engine._respiration_control_lock:
+        if engine.infer_enabled:
+            engine.respiration.reset()
+        else:
+            engine.respiration.update(None, 0, enabled=False)
     return jsonify({"ok": True})
 
 

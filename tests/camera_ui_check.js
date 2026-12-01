@@ -18,7 +18,7 @@ async function check(cameraOn) {
         ? { camera_on: cameraOn, camera: { index: 0 } }
         : path === "/api/cameras" ? { cameras: [0] } : { sessions: [] } };
     },
-    initBcg: () => {}, initVitals: () => {},
+    initBcg: () => {}, initVitals: () => {}, initRespiration: () => {},
     performance: { now: () => 0 }, setInterval: () => {}, setTimeout: () => {}, clearTimeout: () => {},
   };
   vm.createContext(context);
