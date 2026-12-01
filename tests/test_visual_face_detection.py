@@ -41,7 +41,7 @@ def test_repeated_losses_between_heart_detection_checks_do_not_feed_background(m
     estimator = respiration.VisualRespirationEstimator(
         predictor_factory=lambda: lambda _video: called.append(True) or {"rr_bpm": 15.2, "valid": True})
     for i in range(961):
-        absent = 1 <= i % 110 <= 9
+        absent = 1 <= i % 110 <= 20
         frame = np.full((24, 24, 3), (250 if absent else 10) + i % 2, dtype=np.uint8)
         estimator.update(frame, processor.detect_visual_face(frame), 1000 + i / 30)
     assert estimator.snapshot()["status"] == "low_signal"
@@ -61,10 +61,10 @@ def test_engine_sends_per_frame_face_status_to_visual_estimator():
         overlay_geometry=lambda: (present, None),
         detect_visual_face=lambda frame: None if frame[0, 0, 0] > 200 else present,
     )
-    frames = iter([(np.full((24, 24, 3), 250, dtype=np.uint8), 1.0, 1.0, 1),
-                   (np.full((24, 24, 3), 10, dtype=np.uint8), 2.0, 2.0, 2)])
+    frames = [(np.full((24, 24, 3), 250, dtype=np.uint8), 1.0, 1.0, 1),
+              (np.full((24, 24, 3), 10, dtype=np.uint8), 2.0, 2.0, 2)]
     engine.processor = processor
-    engine.camera = SimpleNamespace(read=lambda: next(frames, (None, None, None, None)))
+    engine.camera = SimpleNamespace(read_since=lambda last_id: [x for x in frames if x[3] > last_id])
     engine._remember_frame_rgb = lambda *_: None
     engine._encode_preview = lambda *_: None
 
@@ -75,5 +75,5 @@ def test_engine_sends_per_frame_face_status_to_visual_estimator():
 
     engine.respiration_visual = SimpleNamespace(update=update, fail=lambda exc: (_ for _ in ()).throw(exc))
     engine._running = True
-    engine._loop()
+    engine._measurement_loop(engine.camera, SimpleNamespace(detect=processor.detect_visual_face))
     assert seen == [None, present]

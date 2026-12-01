@@ -36,6 +36,38 @@ def _load_detector_safe(detector_kind, yunet_model, frame_size, face_confidence)
         return br.load_haar_detector()
 
 
+class VisualFaceDetector:
+    """Own a detector for every frame of one measurement thread."""
+
+    def __init__(self, detector_kind="yunet", yunet_model=None, face_confidence=0.85):
+        if yunet_model is None:
+            yunet_model = DEFAULT_YUNET if os.path.exists(DEFAULT_YUNET) else str(br.DEFAULT_YUNET_MODEL)
+        self._config = (detector_kind, yunet_model, face_confidence)
+        self._detector = None
+
+    def detect(self, frame_bgr):
+        height, width = frame_bgr.shape[:2]
+        scale = min(1.0, 320.0 / max(width, height))
+        small_width, small_height = max(1, round(width * scale)), max(1, round(height * scale))
+        small = cv2.resize(frame_bgr, (small_width, small_height), interpolation=cv2.INTER_AREA)
+        if self._detector is None:
+            kind, model, confidence = self._config
+            self._detector = _load_detector_safe(kind, model, (small_width, small_height), confidence)
+        if self._detector["kind"] == "haar":
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            minimum = max(16, round(90 * scale))
+            faces = self._detector["model"].detectMultiScale(
+                gray, scaleFactor=1.1, minNeighbors=5, minSize=(minimum, minimum))
+            face = br.choose_face(faces, gray.shape)
+        else:
+            face = br.detect_face(small, self._detector)
+        if face is None:
+            return None
+        x, y, w, h = face
+        return (round(x * width / small_width), round(y * height / small_height),
+                round(w * width / small_width), round(h * height / small_height))
+
+
 class RppgProcessor:
     """维护滑动窗口并在线估计心率（POS + CHROM）。"""
 
@@ -46,8 +78,7 @@ class RppgProcessor:
         if yunet_model is None:
             yunet_model = DEFAULT_YUNET if os.path.exists(DEFAULT_YUNET) else str(br.DEFAULT_YUNET_MODEL)
         self.detector = _load_detector_safe(detector_kind, yunet_model, frame_size, face_confidence)
-        self._visual_detector = None
-        self._visual_detector_config = (detector_kind, yunet_model, face_confidence)
+        self._visual_detector = VisualFaceDetector(detector_kind, yunet_model, face_confidence)
         self.window_seconds = float(window_seconds)
         self.estimate_interval = float(estimate_interval)
         self.detection_interval = float(detection_interval)
@@ -131,26 +162,7 @@ class RppgProcessor:
     # ---- 供 UI / 叠加使用的快照 ----
     def detect_visual_face(self, frame_bgr):
         """Check every model input frame at a smaller size to limit camera load."""
-        height, width = frame_bgr.shape[:2]
-        scale = min(1.0, 320.0 / max(width, height))
-        small_width, small_height = max(1, round(width * scale)), max(1, round(height * scale))
-        small = cv2.resize(frame_bgr, (small_width, small_height), interpolation=cv2.INTER_AREA)
-        if self._visual_detector is None:
-            kind, model, confidence = self._visual_detector_config
-            self._visual_detector = _load_detector_safe(kind, model, (small_width, small_height), confidence)
-        if self._visual_detector["kind"] == "haar":
-            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            minimum = max(16, round(90 * scale))
-            faces = self._visual_detector["model"].detectMultiScale(
-                gray, scaleFactor=1.1, minNeighbors=5, minSize=(minimum, minimum))
-            face = br.choose_face(faces, gray.shape)
-        else:
-            face = br.detect_face(small, self._visual_detector)
-        if face is None:
-            return None
-        x, y, w, h = face
-        return (round(x * width / small_width), round(y * height / small_height),
-                round(w * width / small_width), round(h * height / small_height))
+        return self._visual_detector.detect(frame_bgr)
 
     def overlay_geometry(self):
         return self._displayed_face, self._roi_rects

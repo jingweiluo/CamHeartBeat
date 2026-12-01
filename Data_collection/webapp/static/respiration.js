@@ -1,41 +1,111 @@
 "use strict";
 
-let lastRespirationStatusAt = performance.now();
-let lastRespirationRequestAt = 0;
+const liveStatuses = {
+  visual: { receivedAt: performance.now(), requestAt: 0, render: renderRespiration },
+  rppg: { receivedAt: performance.now(), requestAt: 0, render: renderRppgRespiration },
+  pos: { receivedAt: performance.now(), requestAt: 0, render: renderPosRespiration },
+  rhythm: { receivedAt: performance.now(), requestAt: 0, render: renderRhythmformer },
+};
 
-function receiveRespirationStatus(respiration, requestAt) {
-  if (requestAt < lastRespirationRequestAt || performance.now() - requestAt > 3000) return;
-  lastRespirationRequestAt = requestAt;
-  lastRespirationStatusAt = requestAt;
-  renderRespiration(respiration);
+function receiveLiveStatus(source, data, requestAt) {
+  const state = liveStatuses[source];
+  if (requestAt < state.requestAt || performance.now() - requestAt > 3000) return;
+  state.requestAt = requestAt;
+  state.receivedAt = requestAt;
+  state.render(data);
 }
 
-function renderRespiration(respiration) {
-  const r = respiration || { rate: null, status: "waiting_face", seconds: 0, window_seconds: 32 };
-  $("cameraResp").textContent = r.rate == null ? "--" : r.rate.toFixed(1);
+function receiveRespirationStatus(respiration, requestAt) {
+  receiveLiveStatus("visual", respiration, requestAt);
+}
+function receiveRppgRespirationStatus(respiration, requestAt) {
+  receiveLiveStatus("rppg", respiration, requestAt);
+}
+function receivePosRespirationStatus(respiration, requestAt) {
+  receiveLiveStatus("pos", respiration, requestAt);
+}
+function receiveRhythmformerStatus(rhythm, requestAt) {
+  receiveLiveStatus("rhythm", rhythm, requestAt);
+}
+
+function liveValue(value) { return value == null ? "--" : value.toFixed(1); }
+function liveAge(age) { return age == null ? "数据延迟未知" : `数据延迟约 ${age.toFixed(1)} 秒`; }
+function retainedValue(value, age) {
+  return value == null ? "尚无有效读数。" : `保留上次估计，${liveAge(age)}。`;
+}
+
+function liveStatusMessage(data, value, label) {
+  const r = data || {};
   const messages = {
     waiting_face: "等待连续人脸信号。",
     disabled: "推理已关闭。",
-    collecting: `采集中：${(r.seconds || 0).toFixed(1)} / ${r.window_seconds || 32} 秒。`,
-    processing: "正在后台运行视觉 TCN，首次计算可能较慢。",
-    waiting_worker: "正在等待上次已过期的计算结束，随后开始新的推理。",
-    face_missing: "暂时未检测到人脸；" + (r.rate == null ? "尚无有效读数。" :
-      `保留上次估计，数据延迟约 ${r.age_seconds == null ? "--" : r.age_seconds.toFixed(1)} 秒。`),
-    waiting_frame: "画面暂时未更新；" + (r.rate == null ? "尚无有效读数。" :
-      `保留上次估计，数据延迟约 ${r.age_seconds == null ? "--" : r.age_seconds.toFixed(1)} 秒。`),
-    measuring: `视觉 TCN 实验估计；数据延迟约 ${r.age_seconds == null ? "--" : r.age_seconds.toFixed(1)} 秒` +
-      (r.busy ? "，正在计算下一窗口。" : "。"),
+    collecting: `采集中：${liveValue(r.seconds ?? 0)} / ${liveValue(r.window_seconds ?? 32)} 秒。`,
+    processing: `正在后台计算${label}；${retainedValue(value, r.age_seconds)}`,
+    waiting_worker: `正在等待上次计算结束；${retainedValue(value, r.age_seconds)}`,
+    face_missing: `暂时未检测到人脸；${retainedValue(value, r.age_seconds)}`,
+    waiting_frame: `画面暂时未更新；${retainedValue(value, r.age_seconds)}`,
+    measuring: `${label}实验估计；${liveAge(r.age_seconds)}` + (r.busy ? "，正在计算下一窗口。" : "。"),
     low_signal: "信号不足，请保持人脸可见并尽量静止。",
     low_fps: "有效帧率不足或画面中断，正在等待连续信号。",
-    error: `呼吸率估计出错：${r.error || "未知错误"}`,
+    error: `${label}估计出错：${r.error || "未知错误"}`,
   };
-  $("cameraRespMeta").textContent = messages[r.status] || "等待信号。";
+  const message = messages[r.status] || "等待信号。";
+  if (value != null && !["processing", "waiting_worker", "face_missing", "waiting_frame", "measuring"].includes(r.status)) {
+    return `${message} 保留上次估计，${liveAge(r.age_seconds)}。`;
+  }
+  return message;
+}
+
+function renderRespiration(respiration) {
+  const r = respiration || { rate: null, status: "waiting_face" };
+  $("cameraResp").textContent = liveValue(r.rate);
+  $("cameraRespMeta").textContent = liveStatusMessage(r, r.rate, "视觉 TCN 呼吸率");
+}
+function renderRppgRespiration(respiration) {
+  const r = respiration || { rate: null, status: "waiting_face" };
+  $("rppgResp").textContent = liveValue(r.rate);
+  $("rppgRespMeta").textContent = liveStatusMessage(r, r.rate, "RRWaveNet 呼吸率");
+}
+function renderPosRespiration(respiration) {
+  const r = respiration || { rate: null, status: "waiting_face" };
+  $("posAmResp").textContent = liveValue(r.rate);
+  $("posAmRespMeta").textContent = liveStatusMessage(r, r.rate, "POS + AM 呼吸率");
+}
+
+function renderRhythmformer(rhythm) {
+  const r = rhythm || { status: "waiting_face" };
+  $("rhythmHr").textContent = liveValue(r.heart_rate);
+  $("rhythmRmssd").textContent = liveValue(r.rmssd_ms);
+  $("rhythmHrMeta").textContent = liveStatusMessage(r, r.heart_rate, "RhythmFormer 心率");
+  const previous = r.rmssd_ms;
+  const messages = {
+    collecting: r.hrv_busy
+      ? `正在计算上一段完整窗口；新窗口采集中 ${liveValue(r.hrv_seconds ?? 0)} / 60 秒。`
+      : `PRV 采集中：${liveValue(r.hrv_seconds ?? 0)} / 60 秒。`,
+    processing: `正在计算 PRV；${retainedValue(previous, r.hrv_age_seconds)}`,
+    insufficient_data: "有效数据不足，PRV 需至少 60 秒连续信号。",
+    unusable_signal: "信号不可用，请保持人脸可见并尽量静止。",
+    low_quality: "信号质量不足，无法可靠估计 PRV。",
+    ok: `PRV 研究估计；${liveAge(r.hrv_age_seconds)}。`,
+  };
+  let hrvMessage = messages[r.hrv_status];
+  if (hrvMessage && previous != null && !["ok", "processing"].includes(r.hrv_status)) {
+    hrvMessage += ` 保留上次估计，${liveAge(r.hrv_age_seconds)}。`;
+  }
+  if (!hrvMessage && r.hrv_status == null && previous == null && r.status === "measuring") {
+    hrvMessage = "等待 PRV 信号积累。";
+  }
+  const hrvState = { ...r, status: r.hrv_status ?? r.status, age_seconds: r.hrv_age_seconds,
+    seconds: r.hrv_seconds, window_seconds: 60 };
+  $("rhythmHrvMeta").textContent = hrvMessage || liveStatusMessage(hrvState, previous, "PRV");
 }
 
 function initRespiration() {
   setInterval(() => {
-    if (performance.now() - lastRespirationStatusAt > 3000) {
-      renderRespiration({ rate: null, status: "error", error: "无法连接平台服务" });
+    for (const state of Object.values(liveStatuses)) {
+      if (performance.now() - state.receivedAt > 3000) {
+        state.render({ status: "error", error: "无法连接平台服务" });
+      }
     }
   }, 1000);
 }

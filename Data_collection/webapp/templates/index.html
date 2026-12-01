@@ -130,15 +130,42 @@
       </div>
 
       <div class="card">
-        <h2>呼吸率（视频估计）</h2>
+        <h2>RhythmFormer 心率与心率变异性</h2>
         <div class="bpm-grid">
           <div class="bpm-cell pos">
-            <div class="name">RhythmFormer + 视觉 TCN（实验）</div>
-            <div><span class="val pos" id="cameraResp">--</span><span class="unit">次/分</span></div>
+            <div class="name">预测心率</div>
+            <div><span class="val pos" id="rhythmHr">--</span><span class="unit">BPM</span></div>
+          </div>
+          <div class="bpm-cell chrom">
+            <div class="name">心率变异性（RMSSD）</div>
+            <div><span class="val chrom" id="rhythmRmssd">--</span><span class="unit">ms</span></div>
           </div>
         </div>
-        <div class="meta" id="cameraRespMeta">等待连续人脸信号。</div>
-        <div class="hint">需约 32 秒人脸信号，后台计算耗时取决于电脑性能；结果仅供研究，准确性尚未验证。</div>
+        <div class="meta" id="rhythmHrMeta">等待连续人脸信号。</div>
+        <div class="meta" id="rhythmHrvMeta">等待连续信号。</div>
+        <div class="hint">基于 rPPG 推导的 PRV（脉率变异性）/HRV 估计，至少需要 60 秒连续信号；CPU 计算可能持续数分钟。仅供研究，不用于医疗判断。</div>
+      </div>
+
+      <div class="card">
+        <h2>呼吸率（视频估计）</h2>
+        <div class="respiration-grid">
+          <div class="bpm-cell pos">
+            <div class="name">RhythmFormer + RRWaveNet</div>
+            <div><span class="val pos" id="rppgResp">--</span><span class="unit">次/分</span></div>
+            <div class="meta" id="rppgRespMeta">等待连续人脸信号。</div>
+          </div>
+          <div class="bpm-cell chrom">
+            <div class="name">RhythmFormer + 视觉 TCN（实验）</div>
+            <div><span class="val pos" id="cameraResp">--</span><span class="unit">次/分</span></div>
+            <div class="meta" id="cameraRespMeta">等待连续人脸信号。</div>
+          </div>
+          <div class="bpm-cell pos">
+            <div class="name">POS + AM</div>
+            <div><span class="val pos" id="posAmResp">--</span><span class="unit">次/分</span></div>
+            <div class="meta" id="posAmRespMeta">等待连续人脸信号。</div>
+          </div>
+        </div>
+        <div class="hint">单次失脸不超过 8 秒可保留窗口；信号不足时暂停更新并标注旧值延迟。结果仅供研究，准确性尚未验证。</div>
       </div>
 
       <div class="card">

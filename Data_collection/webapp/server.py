@@ -22,13 +22,14 @@ if _PARENT not in sys.path:
 
 import base_rppg as br  # noqa: E402
 from webapp.camera import CameraWorker, list_cameras  # noqa: E402
-from webapp.pipeline import RppgProcessor  # noqa: E402
+from webapp.pipeline import RppgProcessor, VisualFaceDetector  # noqa: E402
 from webapp.recorder import SessionRecorder, list_sessions, DEFAULT_ROOT  # noqa: E402
 from webapp.oximeter import OximeterWorker, list_oximeters, hid_available  # noqa: E402
 from webapp.ble_hr import BleHrWorker, scan_hr_devices, ble_available  # noqa: E402
 from webapp.bcg import BCGWorker, list_bcg_ports, serial_available  # noqa: E402
 from webapp.vitals import VitalsEstimator, CalibrationStore  # noqa: E402
 from webapp.respiration import RespirationEstimator, VisualRespirationEstimator  # noqa: E402
+from webapp.rhythmformer import RhythmFormerHeartEstimator  # noqa: E402
 
 
 class Engine:
@@ -47,6 +48,11 @@ class Engine:
         self._preview_jpeg = None
         self._preview_lock = threading.Lock()
         self._engine_thread = None
+        self._measurement_thread = None
+        self._measurement_generation = 0
+        self._measurement_min_frame_id = 0
+        self._measurement_completed_id = 0
+        self._measurement_completed_mono = None
         self._running = False
         self._last_error = None
         self._cfg = {}
@@ -59,6 +65,7 @@ class Engine:
         self.vitals_error = None
         self.respiration = RespirationEstimator()
         self.respiration_visual = VisualRespirationEstimator()
+        self.rhythmformer = RhythmFormerHeartEstimator()
         self._respiration_control_lock = threading.Lock()
 
     # ---- 摄像头 ----
@@ -98,12 +105,26 @@ class Engine:
             self.vitals, self.vitals_error = None, f"血压/血氧模型加载失败: {exc}"
         self.camera = camera
         self._cfg = {"index": index, "width": width, "height": height, "fps": fps}
-        self._running = True
+        with self._respiration_control_lock:
+            self._measurement_generation += 1
+            self._measurement_min_frame_id = 0
+            self._measurement_completed_id = 0
+            self._measurement_completed_mono = None
+            self._running = True
+        detector = VisualFaceDetector()
+        self._measurement_thread = threading.Thread(target=self._measurement_loop, args=(camera, detector),
+                                                    name="measurement", daemon=True)
+        self._measurement_thread.start()
         self._engine_thread = threading.Thread(target=self._loop, name="engine", daemon=True)
         self._engine_thread.start()
 
     def stop_camera(self):
-        self._running = False
+        with self._respiration_control_lock:
+            self._running = False
+            self._measurement_generation += 1
+        if self._measurement_thread is not None:
+            self._measurement_thread.join(timeout=2.0)
+            self._measurement_thread = None
         if self._engine_thread is not None:
             self._engine_thread.join(timeout=2.0)
             self._engine_thread = None
@@ -129,9 +150,11 @@ class Engine:
             if self.infer_enabled:
                 self.respiration.reset()
                 self.respiration_visual.reset()
+                self.rhythmformer.reset()
             else:
                 self.respiration.update(None, 0, enabled=False)
                 self.respiration_visual.update(None, None, 0, enabled=False)
+                self.rhythmformer.update(None, None, 0, enabled=False)
         self._clear_frame_rgb_cache()
         with self._preview_lock:
             self._preview_jpeg = None
@@ -149,18 +172,9 @@ class Engine:
             last_mono = mono_ts
             if processor is not None:
                 mean_rgb = processor.update(frame, mono_ts, estimate=self.infer_enabled)
-                with self._respiration_control_lock:
-                    if not self._running or self.camera is not camera or self.processor is not processor:
-                        break
-                    self._remember_frame_rgb(camera_frame_id, mean_rgb)
-                    try:
-                        resp_rgb = mean_rgb if processor.respiration_face_detected else None
-                        self.respiration.update(resp_rgb, mono_ts, enabled=self.infer_enabled)
-                        face = processor.detect_visual_face(frame) if self.infer_enabled else None
-                        self.respiration_visual.update(frame, face, mono_ts, enabled=self.infer_enabled)
-                    except Exception as exc:  # noqa: BLE001
-                        self.respiration.fail(exc)
-                        self.respiration_visual.fail(exc)
+                if not self._running or self.camera is not camera or self.processor is not processor:
+                    break
+                self._remember_frame_rgb(camera_frame_id, mean_rgb)
             if not self._running or self.camera is not camera:
                 break
             if self.vitals is not None and self.infer_enabled:
@@ -171,6 +185,61 @@ class Engine:
                     self.vitals_error = f"血压/血氧估计异常: {exc}"
             self._encode_preview(frame)
             time.sleep(0.001)
+
+    def _measurement_loop(self, camera, detector):
+        last_id = 0
+        while self._running and self.camera is camera:
+            frames = camera.read_since(last_id)
+            if not frames:
+                time.sleep(0.003)
+                continue
+            for frame, _wall_ts, mono_ts, frame_id in frames:
+                last_id = frame_id
+                with self._respiration_control_lock:
+                    if not self._running or self.camera is not camera:
+                        return
+                    if frame_id <= self._measurement_min_frame_id or not self.infer_enabled:
+                        continue
+                    generation = self._measurement_generation
+                try:
+                    face = detector.detect(frame)
+                    error = None
+                except Exception as exc:  # noqa: BLE001
+                    face, error = None, exc
+                with self._respiration_control_lock:
+                    if not self._running or self.camera is not camera:
+                        return
+                    if (generation != self._measurement_generation or frame_id <= self._measurement_min_frame_id
+                            or not self.infer_enabled):
+                        continue
+                    if error is not None:
+                        self.respiration.fail(error)
+                        self.respiration_visual.fail(error)
+                        self.rhythmformer.fail(error)
+                    else:
+                        try:
+                            mask, _ = br.roi_mask_for_face(frame.shape, face)
+                            resp_rgb = br.mean_rgb(frame, mask) if face is not None else None
+                            self.respiration.update(resp_rgb, mono_ts, enabled=True)
+                        except Exception as exc:  # noqa: BLE001
+                            self.respiration.fail(exc)
+                        try:
+                            self.respiration_visual.update(frame, face, mono_ts, enabled=True)
+                        except Exception as exc:  # noqa: BLE001
+                            self.respiration_visual.fail(exc)
+                        try:
+                            self.rhythmformer.update(frame, face, mono_ts, enabled=True)
+                        except Exception as exc:  # noqa: BLE001
+                            self.rhythmformer.fail(exc)
+                    self._measurement_completed_id = frame_id
+                    self._measurement_completed_mono = mono_ts
+
+    def _invalidate_measurements_locked(self):
+        self._measurement_generation += 1
+        camera = self.camera
+        self._measurement_min_frame_id = camera.latest_frame_id() if camera is not None and hasattr(camera, "latest_frame_id") else 0
+        self._measurement_completed_id = self._measurement_min_frame_id
+        self._measurement_completed_mono = None
 
     def _encode_preview(self, frame):
         preview = cv2.flip(frame, 1)
@@ -282,12 +351,15 @@ class Engine:
             raise RuntimeError("录制期间不能更换受试者")
         with self._respiration_control_lock:
             if subject != self.vitals_subject:
+                self._invalidate_measurements_locked()
                 if self.infer_enabled:
                     self.respiration.reset()
                     self.respiration_visual.reset()
+                    self.rhythmformer.reset()
                 else:
                     self.respiration.update(None, 0, enabled=False)
                     self.respiration_visual.update(None, None, 0, enabled=False)
+                    self.rhythmformer.update(None, None, 0, enabled=False)
             self.vitals_subject = subject
         if self.vitals is not None:
             self.vitals.set_subject(self.vitals_subject)
@@ -426,8 +498,24 @@ class Engine:
         bcg = self.bcg
         with self._respiration_control_lock:
             infer_enabled = self.infer_enabled
-            respiration = self.respiration.snapshot(now=time.perf_counter())
-            respiration_visual = self.respiration_visual.snapshot(now=time.perf_counter())
+            now = time.perf_counter()
+            sample_now = now
+            camera = self.camera
+            if (camera is not None and hasattr(camera, "latest_frame_info") and
+                    self._measurement_completed_mono is not None):
+                latest_id, latest_mono = camera.latest_frame_info()
+                if (latest_id > self._measurement_completed_id and latest_mono is not None and
+                        0 <= now - latest_mono <= 0.5):
+                    sample_now = self._measurement_completed_mono
+            lag = max(0.0, now - sample_now)
+            respiration = self.respiration.snapshot(now=sample_now)
+            respiration_visual, respiration_rppg = self.respiration_visual.snapshot_both(now=sample_now)
+            rhythmformer = self.rhythmformer.snapshot(now=sample_now)
+            if lag:
+                for result in (respiration, respiration_visual, respiration_rppg, rhythmformer):
+                    for key in ("age_seconds", "hrv_age_seconds"):
+                        if result.get(key) is not None:
+                            result[key] = round(result[key] + lag, 1)
         st = {
             "camera_on": self.camera is not None and self.camera.is_running(),
             "infer_enabled": infer_enabled,
@@ -439,6 +527,8 @@ class Engine:
             "last_error": self._last_error,
             "respiration": respiration,
             "respiration_visual": respiration_visual,
+            "respiration_rppg": respiration_rppg,
+            "rhythmformer": rhythmformer,
         }
         if self.camera is not None:
             st["camera"] = self.camera.info()
@@ -519,12 +609,16 @@ def api_infer():
         if "enabled" in data:
             was_enabled = engine.infer_enabled
             engine.infer_enabled = bool(data["enabled"])
+            if engine.infer_enabled != was_enabled:
+                engine._invalidate_measurements_locked()
             if engine.infer_enabled and not was_enabled:
                 engine.respiration.reset()
                 engine.respiration_visual.reset()
+                engine.rhythmformer.reset()
             elif not engine.infer_enabled and was_enabled:
                 engine.respiration.update(None, 0, enabled=False)
                 engine.respiration_visual.update(None, None, 0, enabled=False)
+                engine.rhythmformer.update(None, None, 0, enabled=False)
     if "method" in data and data["method"] in br.RPPG_METHODS:
         engine.display_method = data["method"]
     return jsonify({"ok": True, "infer_enabled": engine.infer_enabled,
@@ -536,12 +630,15 @@ def api_reset():
     if engine.processor is not None:
         engine.processor.reset()
     with engine._respiration_control_lock:
+        engine._invalidate_measurements_locked()
         if engine.infer_enabled:
             engine.respiration.reset()
             engine.respiration_visual.reset()
+            engine.rhythmformer.reset()
         else:
             engine.respiration.update(None, 0, enabled=False)
             engine.respiration_visual.update(None, None, 0, enabled=False)
+            engine.rhythmformer.update(None, None, 0, enabled=False)
     return jsonify({"ok": True})
 
 

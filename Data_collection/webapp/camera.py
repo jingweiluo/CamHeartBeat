@@ -3,6 +3,7 @@
 单一 VideoCapture，后台线程持续抓帧，保存最新一帧供预览 / 推理共享。
 录制可注册帧回调，直接接收摄像头线程读到的每一帧，避免被预览 / 推理耗时拖慢。
 """
+from collections import deque
 import sys
 import threading
 import time
@@ -27,6 +28,7 @@ class CameraWorker:
         self._latest_frame = None      # 原始 BGR 帧（未镜像）
         self._latest_wall = None       # time.time()，用于真值文件 / 元数据
         self._latest_mono = None       # perf_counter，用于 fps / 重采样
+        self._recent_frames = deque(maxlen=64)
         self._fps_smooth = 0.0
         self._frame_count = 0
         self._error = None
@@ -83,10 +85,12 @@ class CameraWorker:
         now_mono = time.perf_counter()
         now_wall = time.time()
         with self._lock:
+            self._recent_frames.clear()
             self._latest_frame = frame
             self._latest_wall = now_wall
             self._latest_mono = now_mono
             self._frame_count = 1
+            self._recent_frames.append((frame.copy(), now_wall, now_mono, 1))
         self._running = True
         self._error = None
         self._thread = threading.Thread(target=self._loop, name="camera-worker", daemon=True)
@@ -112,6 +116,7 @@ class CameraWorker:
                 self._latest_mono = now_mono
                 self._frame_count += 1
                 frame_id = self._frame_count
+                self._recent_frames.append((frame.copy(), now_wall, now_mono, frame_id))
             with self._callback_lock:
                 callback = self._record_callback
             if callback is not None:
@@ -131,6 +136,7 @@ class CameraWorker:
         self.clear_record_callback()
         with self._lock:
             self._latest_frame = None
+            self._recent_frames.clear()
 
     # ---- 读取 ----
     def read(self):
@@ -139,6 +145,20 @@ class CameraWorker:
             if self._latest_frame is None:
                 return None, None, None, None
             return self._latest_frame.copy(), self._latest_wall, self._latest_mono, self._frame_count
+
+    def read_since(self, last_id):
+        """Return retained frames after last_id in capture order."""
+        with self._lock:
+            frames = [item for item in self._recent_frames if item[3] > last_id]
+        return [(frame.copy(), wall, mono, frame_id) for frame, wall, mono, frame_id in frames]
+
+    def latest_frame_id(self):
+        with self._lock:
+            return self._frame_count if self._latest_frame is not None else 0
+
+    def latest_frame_info(self):
+        with self._lock:
+            return (self._frame_count, self._latest_mono) if self._latest_frame is not None else (0, None)
 
     def set_record_callback(self, callback):
         """注册录制回调；摄像头线程每读到一帧就调用一次。"""

@@ -26,8 +26,16 @@ if (-not $NeedsSetup) {
   $NeedsSetup = (Get-Content -Raw -LiteralPath $Stamp).Trim() -ne $ExpectedHash
 }
 if (-not $NeedsSetup) {
-  & $PyExe -I -X utf8 -c "import flask,cv2,numpy,scipy,imageio_ffmpeg,hid,bleak,serial,torch,torchvision,timm,einops" 2>$null
-  $NeedsSetup = $LASTEXITCODE -ne 0
+  # Windows PowerShell treats redirected native stderr as an error record even
+  # when Python succeeds; a dependency may emit a harmless import warning.
+  $SavedErrorAction = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = "Continue"
+    & $PyExe -I -X utf8 -c "import flask,cv2,numpy,scipy,imageio_ffmpeg,hid,bleak,serial,torch,torchvision,timm,einops,neurokit2" 2>$null
+    $NeedsSetup = $LASTEXITCODE -ne 0
+  } finally {
+    $ErrorActionPreference = $SavedErrorAction
+  }
 }
 if ($NeedsSetup) {
   Write-Host "Preparing the project environment. The first run requires Internet access."
