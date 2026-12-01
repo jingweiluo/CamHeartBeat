@@ -614,6 +614,9 @@ def api_cameras():
 @app.route("/api/camera/start", methods=["POST"])
 def api_camera_start():
     data = request.get_json(force=True, silent=True) or {}
+    if str(data.get("kind", "")).lower() == "file" and not request.is_json:
+        # 视频文件来源会按路径打开本机文件：只接受 application/json，防止跨站页面伪造请求
+        return jsonify({"ok": False, "error": "视频文件来源需要 JSON 请求"}), 415
     try:
         engine.start_camera(
             index=int(data.get("index", 0)),

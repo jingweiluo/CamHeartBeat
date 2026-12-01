@@ -3,6 +3,7 @@
 单一 VideoCapture，后台线程持续抓帧，保存最新一帧供预览 / 推理共享。
 录制可注册帧回调，直接接收摄像头线程读到的每一帧，避免被预览 / 推理耗时拖慢。
 """
+import os
 import sys
 import threading
 import time
@@ -227,11 +228,28 @@ class VideoFileCamera:
         self._record_callback = None
         self._callback_lock = threading.Lock()
 
-    def start(self):
-        if not self.path:
+    VIDEO_EXTS = (".avi", ".mp4", ".mkv", ".mov", ".m4v", ".wmv")
+
+    @classmethod
+    def validate_path(cls, path):
+        """只允许本机已存在的普通视频文件：拒绝 URL（rtsp/http 等）、UNC 网络路径、% 图片序列，防止被借来访问网络。"""
+        p = str(path or "").strip().strip('"')
+        if not p:
             raise RuntimeError("请填写视频文件路径")
+        low = p.lower()
+        if "://" in low or low.startswith(("\\\\", "//")) or "%" in p or "|" in p:
+            raise RuntimeError("只支持本机视频文件路径（不支持网络地址、共享路径或图片序列）")
+        real = os.path.realpath(p)
+        if not os.path.isfile(real):
+            raise RuntimeError(f"视频文件不存在: {p}")
+        if not real.lower().endswith(cls.VIDEO_EXTS):
+            raise RuntimeError(f"不支持的视频格式（可用 {', '.join(cls.VIDEO_EXTS)}）")
+        return real
+
+    def start(self):
+        self.path = self.validate_path(self.path)
         # cv2.VideoCapture 在 Windows 上打不开非 ASCII 路径时给出明确提示
-        self._cap = cv2.VideoCapture(self.path)
+        self._cap = cv2.VideoCapture(self.path, cv2.CAP_FFMPEG)
         if not self._cap.isOpened():
             raise RuntimeError(f"无法打开视频文件（路径需为英文且存在）: {self.path}")
         fps = self._cap.get(cv2.CAP_PROP_FPS)
