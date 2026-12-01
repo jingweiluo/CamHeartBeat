@@ -236,10 +236,25 @@ class VideoFileCamera:
         p = str(path or "").strip().strip('"')
         if not p:
             raise RuntimeError("请填写视频文件路径")
-        low = p.lower()
-        if "://" in low or low.startswith(("\\\\", "//")) or "%" in p or "|" in p:
-            raise RuntimeError("只支持本机视频文件路径（不支持网络地址、共享路径或图片序列）")
+        reject = RuntimeError("只支持本机盘符开头的视频文件路径，如 D:\\videos\\a.avi（不支持网络地址、共享路径或图片序列）")
+        if "://" in p or "%" in p or "|" in p:
+            raise reject
+
+        def _local(q):
+            # 纯字符串规范化（不访问文件系统），之后必须是"盘符:\..."的本地绝对路径，不能是 \\ 开头的 UNC / 设备路径
+            if sys.platform.startswith("win"):
+                import ntpath
+                q = ntpath.normpath(q)
+                drive = ntpath.splitdrive(q)[0]
+                return len(drive) == 2 and drive[1] == ":" and drive[0].isalpha() and not q.startswith("\\\\")
+            q = os.path.normpath(q)
+            return q.startswith("/") and not q.startswith("//")
+
+        if not _local(p):
+            raise reject
         real = os.path.realpath(p)
+        if not _local(real):   # 软链接 / 目录联接解析后仍须是本地路径
+            raise reject
         if not os.path.isfile(real):
             raise RuntimeError(f"视频文件不存在: {p}")
         if not real.lower().endswith(cls.VIDEO_EXTS):
