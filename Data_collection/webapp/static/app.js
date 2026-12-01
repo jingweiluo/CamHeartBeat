@@ -136,6 +136,7 @@ async function pollStatus() {
   try {
     const st = await api("/api/status");
     receiveBcgStatus(st.bcg, requestAt);
+    renderVitals(st.vitals);
     const pill = $("statusPill");
     if (st.camera_on) { pill.textContent = "摄像头运行中"; pill.className = "pill on"; }
     else { pill.textContent = "摄像头关闭"; pill.className = "pill off"; }
@@ -319,6 +320,7 @@ $("stopBle").onclick = stopBle;
 $("refreshSessions").onclick = refreshSessions;
 
 initBcg();
+initVitals();
 scanCameras();
 refreshSessions();
 setInterval(pollStatus, 250);

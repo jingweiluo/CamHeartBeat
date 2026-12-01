@@ -5,6 +5,7 @@
 浏览器通过 MJPEG 看实时画面，通过 REST 轮询拿 BPM / 波形。
 """
 import os
+import re
 import sys
 import threading
 import time
@@ -12,7 +13,7 @@ from collections import OrderedDict
 
 import cv2
 import numpy as np
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_HERE)
@@ -26,6 +27,7 @@ from webapp.recorder import SessionRecorder, list_sessions, DEFAULT_ROOT  # noqa
 from webapp.oximeter import OximeterWorker, list_oximeters, hid_available  # noqa: E402
 from webapp.ble_hr import BleHrWorker, scan_hr_devices, ble_available  # noqa: E402
 from webapp.bcg import BCGWorker, list_bcg_ports, serial_available  # noqa: E402
+from webapp.vitals import VitalsEstimator, CalibrationStore  # noqa: E402
 
 
 class Engine:
@@ -50,6 +52,10 @@ class Engine:
         self._record_oximeter_samples = None
         self._rgb_cache_lock = threading.Lock()
         self._rgb_by_frame_id = OrderedDict()
+        self.vitals = None
+        self.vitals_calibration = CalibrationStore()
+        self.vitals_subject = None
+        self.vitals_error = None
 
     # ---- 摄像头 ----
     def start_camera(self, index, width, height, fps):
@@ -80,6 +86,12 @@ class Engine:
             camera.stop()
             raise cam_exc[0]
         self.processor = processor
+        try:
+            vitals = VitalsEstimator(calibration=self.vitals_calibration)
+            vitals.set_subject(self.vitals_subject)
+            self.vitals, self.vitals_error = vitals, None
+        except Exception as exc:  # noqa: BLE001
+            self.vitals, self.vitals_error = None, f"血压/血氧模型加载失败: {exc}"
         self.camera = camera
         self._cfg = {"index": index, "width": width, "height": height, "fps": fps}
         self._running = True
@@ -99,6 +111,7 @@ class Engine:
                     camera_info=self._camera_info(),
                     oximeter_samples=self._oximeter_samples_for_recorder(self.recorder),
                 )
+                self._finalize_vitals(self.recorder)
             except Exception as exc:  # noqa: BLE001
                 self._last_error = f"录制收尾失败: {exc}"
             self.recorder = None
@@ -107,6 +120,7 @@ class Engine:
             self.camera.stop()
             self.camera = None
         self.processor = None
+        self.vitals = None
         self._clear_frame_rgb_cache()
         with self._preview_lock:
             self._preview_jpeg = None
@@ -123,6 +137,12 @@ class Engine:
             if self.processor is not None:
                 mean_rgb = self.processor.update(frame, mono_ts, estimate=self.infer_enabled)
                 self._remember_frame_rgb(camera_frame_id, mean_rgb)
+            if self.vitals is not None and self.infer_enabled:
+                try:
+                    self.vitals.update(frame, mono_ts, ref_spo2=self._oximeter_spo2())
+                    self.vitals_error = None
+                except Exception as exc:  # noqa: BLE001
+                    self.vitals_error = f"血压/血氧估计异常: {exc}"
             self._encode_preview(frame)
             time.sleep(0.001)
 
@@ -166,6 +186,18 @@ class Engine:
                 txt = "OH1  --"
                 color = (120, 120, 120)
             cv2.putText(preview, txt, (14, 88), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+        vt = self.vitals
+        if vt is not None:
+            v = vt.snapshot()
+            if v["sbp"] is not None:
+                bp_txt = f"BP {v['sbp']:.0f}/{v['dbp']:.0f}"
+            elif v["model_sbp"] is not None:
+                bp_txt = f"BP {v['model_sbp']:.0f}/{v['model_dbp']:.0f}*"
+            else:
+                bp_txt = "BP --/--"
+            sp_txt = "--" if v["spo2"] is None else f"{v['spo2']:.1f}%"
+            cv2.putText(preview, f"{bp_txt}  SpO2 {sp_txt}", (14, h - 18),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 150, 255), 2)
         if self.recorder is not None:
             cv2.circle(preview, (w - 24, 24), 9, (60, 60, 235), -1)
             cv2.putText(preview, "REC", (w - 74, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (60, 60, 235), 2)
@@ -184,6 +216,7 @@ class Engine:
             raise RuntimeError("请先打开摄像头再开始录制")
         if self.recorder is not None:
             raise RuntimeError("已经在录制中")
+        self.set_vitals_subject(subject)
         if self.oximeter is not None and hasattr(self.oximeter, "clear_ppg_samples"):
             self.oximeter.clear_ppg_samples()
         self._record_oximeter_samples = None
@@ -204,9 +237,36 @@ class Engine:
             camera_info=self._camera_info(),
             oximeter_samples=self._oximeter_samples_for_recorder(self.recorder),
         )
+        vitals_info = self._finalize_vitals(self.recorder)
+        if vitals_info is not None:
+            meta = {**meta, "vitals": vitals_info}
         self.recorder = None
         self._record_oximeter_samples = None
         return meta
+
+    def _oximeter_spo2(self):
+        if self.oximeter is None:
+            return None
+        reading = self.oximeter.reading()
+        return reading.get("spo2") if reading.get("finger") else None
+
+    def set_vitals_subject(self, subject):
+        subject = _safe_subject(subject) or None
+        if self.recorder is not None and subject != self.vitals_subject:
+            raise RuntimeError("录制期间不能更换受试者")
+        self.vitals_subject = subject
+        if self.vitals is not None:
+            self.vitals.set_subject(self.vitals_subject)
+
+    def _finalize_vitals(self, recorder):
+        if self.vitals is None or recorder is None:
+            return None
+        try:
+            start_mono, end_mono = recorder.capture_window()
+            return self.vitals.write_session_csv(recorder.session_dir, start_mono, end_mono)
+        except Exception as exc:  # noqa: BLE001
+            self.vitals_error = f"写入 vitals_estimates.csv 失败: {exc}"
+            return None
 
     def _record_frame_direct(self, frame, wall_ts, mono_ts, camera_frame_id):
         recorder = self.recorder
@@ -352,6 +412,12 @@ class Engine:
             st["ble"] = {**self.ble.info(), **self.ble.reading()}
         if bcg is not None:
             st["bcg"] = {**bcg.info(), **bcg.reading()}
+        if self.vitals is not None:
+            st["vitals"] = self.vitals.snapshot()
+        else:
+            st["vitals"] = {"subject": self.vitals_subject,
+                            "calibration": self.vitals_calibration.get(self.vitals_subject) if self.vitals_subject else None}
+        st["vitals"]["error"] = self.vitals_error
         return st
 
 
@@ -460,6 +526,90 @@ def api_waveform():
     if engine.processor is None:
         return jsonify({"method": method, "waveform": [], "spectrum": []})
     return jsonify(engine.processor.waveform(method=method))
+
+
+_SUBJECT_RE = re.compile(r"[^0-9A-Za-z_\-一-鿿]")
+
+
+def _safe_subject(value):
+    return _SUBJECT_RE.sub("", str(value or "").strip())[:64]
+
+
+def _vitals_json():
+    if not request.is_json:
+        abort(415)
+    return request.get_json(silent=True) or {}
+
+
+def _bp_pair(data, required=True):
+    try:
+        sbp, dbp = float(data.get("sbp")), float(data.get("dbp"))
+    except (TypeError, ValueError):
+        if required:
+            raise ValueError("请填写收缩压和舒张压（数字）")
+        return None, None
+    if not (60 <= sbp <= 260 and 30 <= dbp <= 160 and sbp > dbp):
+        raise ValueError("血压数值不合理：收缩压 60-260、舒张压 30-160，且收缩压需大于舒张压")
+    return sbp, dbp
+
+
+@app.route("/api/vitals/subject", methods=["POST"])
+def api_vitals_subject():
+    data = _vitals_json()
+    try:
+        engine.set_vitals_subject(_safe_subject(data.get("subject")))
+    except RuntimeError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, "subject": engine.vitals_subject})
+
+
+@app.route("/api/vitals/calibrate", methods=["POST"])
+def api_vitals_calibrate():
+    data = _vitals_json()
+    if engine.recorder is not None:
+        return jsonify({"ok": False, "error": "请停止录制后再修改血压校准"}), 400
+    subject = _safe_subject(data.get("subject"))
+    if not subject:
+        return jsonify({"ok": False, "error": "请先填写受试者"}), 400
+    try:
+        sbp, dbp = _bp_pair(data)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    engine.set_vitals_subject(subject)
+    if engine.vitals is None:
+        return jsonify({"ok": False, "error": engine.vitals_error or "请先开启摄像头"}), 400
+    entry = engine.vitals.calibrate(subject, sbp, dbp)
+    return jsonify({"ok": True, "calibration": entry})
+
+
+@app.route("/api/vitals/calibration/clear", methods=["POST"])
+def api_vitals_calibration_clear():
+    data = _vitals_json()
+    if engine.recorder is not None:
+        return jsonify({"ok": False, "error": "请停止录制后再修改血压校准"}), 400
+    subject = _safe_subject(data.get("subject")) or engine.vitals_subject or ""
+    engine.vitals_calibration.clear(subject)
+    return jsonify({"ok": True, "subject": subject})
+
+
+@app.route("/api/vitals/reference", methods=["POST"])
+def api_vitals_reference():
+    data = _vitals_json()
+    subject = _safe_subject(data.get("subject"))
+    if not subject:
+        return jsonify({"ok": False, "error": "请先填写受试者"}), 400
+    try:
+        sbp, dbp = _bp_pair(data, required=False)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    if engine.vitals is None:
+        return jsonify({"ok": False, "error": engine.vitals_error or "请先开启摄像头"}), 400
+    try:
+        engine.set_vitals_subject(subject)
+    except RuntimeError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    row = engine.vitals.log_reference(subject, sbp, dbp, ref_spo2=engine._oximeter_spo2())
+    return jsonify({"ok": True, "row": row})
 
 
 @app.route("/api/bcg/ports")

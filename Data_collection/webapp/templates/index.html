@@ -84,6 +84,34 @@
       </div>
 
       <div class="card">
+        <h2>血压 / 血氧（视频估计）</h2>
+        <div class="bpm-grid">
+          <div class="bpm-cell pos">
+            <div class="name">血压（校准后）</div>
+            <div><span class="val pos" id="bpVal">--/--</span><span class="unit">mmHg</span></div>
+          </div>
+          <div class="bpm-cell chrom">
+            <div class="name">SpO₂（视频）</div>
+            <div><span class="val chrom" id="vSpo2Val">--</span><span class="unit">%</span></div>
+          </div>
+        </div>
+        <div class="meta" id="vitalsMeta">开启摄像头后自动估计（需约 5 秒连续人脸）。</div>
+        <div class="row" style="margin-top:10px">
+          <label>袖带</label>
+          <input type="number" id="cuffSbp" placeholder="收缩压" style="width:80px" />
+          <span style="color:var(--muted)">/</span>
+          <input type="number" id="cuffDbp" placeholder="舒张压" style="width:80px" />
+          <span style="color:var(--muted)">mmHg</span>
+        </div>
+        <div class="row">
+          <button id="calibBp">用作校准</button>
+          <button id="refBp" class="secondary">记为参考值（评估）</button>
+          <button id="clearCalib" class="secondary">清除校准</button>
+        </div>
+        <div class="hint">使用“数据采集”中的受试者名，静坐并用袖带血压计校准。录制时保存逐窗估计与血氧仪参考值。模型仅供研究展示，不能用于医疗判断。</div>
+      </div>
+
+      <div class="card">
         <h2>BCG 设备（UART）</h2>
         <div class="row">
           <label for="bcgPort">串口</label>
@@ -199,6 +227,7 @@
 
   <div id="toast" class="toast"></div>
   <script src="/static/bcg.js"></script>
+  <script src="/static/vitals.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
