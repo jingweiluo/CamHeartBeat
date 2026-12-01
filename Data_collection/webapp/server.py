@@ -25,6 +25,7 @@ from webapp.pipeline import RppgProcessor  # noqa: E402
 from webapp.recorder import SessionRecorder, list_sessions, DEFAULT_ROOT  # noqa: E402
 from webapp.oximeter import OximeterWorker, list_oximeters, hid_available  # noqa: E402
 from webapp.ble_hr import BleHrWorker, scan_hr_devices, ble_available  # noqa: E402
+from webapp.bcg import BCGWorker, list_bcg_ports, serial_available  # noqa: E402
 
 
 class Engine:
@@ -36,6 +37,8 @@ class Engine:
         self.recorder = None
         self.oximeter = None
         self.ble = None
+        self.bcg = None
+        self._bcg_lock = threading.Lock()
         self.infer_enabled = True
         self.display_method = "pos"
         self._preview_jpeg = None
@@ -301,8 +304,32 @@ class Engine:
             self.ble.stop()
             self.ble = None
 
+    # ---- BCG UART ----
+    def start_bcg(self, port):
+        if not port:
+            raise ValueError("请选择 BCG 串口")
+        with self._bcg_lock:
+            if self.bcg is not None:
+                if self.bcg.is_running():
+                    if self.bcg.port != port:
+                        raise RuntimeError("请先断开当前 BCG 串口")
+                    return self.bcg.info()
+                self.bcg.stop()
+                self.bcg = None
+            worker = BCGWorker(port)
+            worker.start()
+            self.bcg = worker
+            return worker.info()
+
+    def stop_bcg(self):
+        with self._bcg_lock:
+            if self.bcg is not None:
+                self.bcg.stop()
+                self.bcg = None
+
     # ---- 状态 ----
     def status(self):
+        bcg = self.bcg
         st = {
             "camera_on": self.camera is not None and self.camera.is_running(),
             "infer_enabled": self.infer_enabled,
@@ -310,6 +337,7 @@ class Engine:
             "recording": self.recorder is not None,
             "oximeter_on": self.oximeter is not None and self.oximeter.is_running(),
             "ble_on": self.ble is not None and self.ble.is_running(),
+            "bcg_on": bcg is not None and bcg.is_running(),
             "last_error": self._last_error,
         }
         if self.camera is not None:
@@ -322,6 +350,8 @@ class Engine:
             st["oximeter"] = {**self.oximeter.info(), **self.oximeter.reading()}
         if self.ble is not None:
             st["ble"] = {**self.ble.info(), **self.ble.reading()}
+        if bcg is not None:
+            st["bcg"] = {**bcg.info(), **bcg.reading()}
         return st
 
 
@@ -432,6 +462,31 @@ def api_waveform():
     return jsonify(engine.processor.waveform(method=method))
 
 
+@app.route("/api/bcg/ports")
+def api_bcg_ports():
+    return jsonify({"serial_available": serial_available(), "ports": list_bcg_ports()})
+
+
+@app.route("/api/bcg/start", methods=["POST"])
+def api_bcg_start():
+    if not request.is_json:
+        return jsonify({"ok": False, "error": "请求必须为 JSON"}), 415
+    data = request.get_json(silent=True) or {}
+    try:
+        info = engine.start_bcg(data.get("port"))
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, "bcg": info})
+
+
+@app.route("/api/bcg/stop", methods=["POST"])
+def api_bcg_stop():
+    if not request.is_json:
+        return jsonify({"ok": False, "error": "请求必须为 JSON"}), 415
+    engine.stop_bcg()
+    return jsonify({"ok": True})
+
+
 @app.route("/api/oximeters")
 def api_oximeters():
     return jsonify({"hid_available": hid_available(), "oximeters": list_oximeters()})
@@ -487,4 +542,7 @@ def api_recordings():
 
 
 def run(host="127.0.0.1", port=5000, debug=False):
-    app.run(host=host, port=port, debug=debug, threaded=True, use_reloader=False)
+    try:
+        app.run(host=host, port=port, debug=debug, threaded=True, use_reloader=False)
+    finally:
+        engine.stop_bcg()

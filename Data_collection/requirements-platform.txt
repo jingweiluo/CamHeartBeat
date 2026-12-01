@@ -10,6 +10,7 @@ scipy>=1.10,<2.0
 # The application degrades gracefully if the hardware is not connected.
 hidapi>=0.14,<1.0
 bleak>=0.22,<1.0
+pyserial>=3.5,<4.0
 
 # Provides a bundled ffmpeg executable for rawvideo/bgr24 AVI export.
 # Without it, vid.avi falls back to MJPG if video saving is enabled.

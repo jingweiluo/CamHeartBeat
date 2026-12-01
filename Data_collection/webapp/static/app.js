@@ -132,8 +132,10 @@ async function stopBle() {
 function fmtBpm(v) { return v == null ? "--" : v.toFixed(1); }
 
 async function pollStatus() {
+  const requestAt = performance.now();
   try {
     const st = await api("/api/status");
+    receiveBcgStatus(st.bcg, requestAt);
     const pill = $("statusPill");
     if (st.camera_on) { pill.textContent = "摄像头运行中"; pill.className = "pill on"; }
     else { pill.textContent = "摄像头关闭"; pill.className = "pill off"; }
@@ -316,6 +318,7 @@ $("startBle").onclick = startBle;
 $("stopBle").onclick = stopBle;
 $("refreshSessions").onclick = refreshSessions;
 
+initBcg();
 scanCameras();
 refreshSessions();
 setInterval(pollStatus, 250);
