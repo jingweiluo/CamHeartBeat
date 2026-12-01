@@ -159,9 +159,10 @@ def estimate_hr_from_samples(samples, fs, method):
 
 
 def load_haar_detector():
-    cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    detector = cv2.CascadeClassifier(cascade_path)
-    if detector.empty():
+    cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+    storage = cv2.FileStorage(cascade_path.read_text(encoding="utf-8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+    detector = cv2.CascadeClassifier()
+    if not detector.read(storage.getFirstTopLevelNode()):
         raise RuntimeError(f"Could not load Haar cascade: {cascade_path}")
     return {"kind": "haar", "model": detector}
 
@@ -172,8 +173,9 @@ def load_yunet_detector(model_path, frame_size, score_threshold):
     if not Path(model_path).exists():
         raise RuntimeError(f"YuNet model not found: {model_path}")
     detector = cv2.FaceDetectorYN.create(
-        str(model_path),
-        "",
+        "onnx",
+        Path(model_path).read_bytes(),
+        b"",
         frame_size,
         score_threshold,
         0.3,

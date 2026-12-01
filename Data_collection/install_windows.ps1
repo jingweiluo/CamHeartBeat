@@ -6,208 +6,124 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-
+$ProgressPreference = "SilentlyContinue"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+if ($PSVersionTable.PSEdition -eq "Desktop") {
+  $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:PSModulePath"
+}
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-Set-Location $ProjectRoot
+Set-Location -LiteralPath $ProjectRoot
 
-function Resolve-PythonCommand {
-  param([string]$Preferred)
-
-  if ($Preferred) {
-    return @{ Exe = $Preferred; Args = @() }
-  }
-  return $null
+if (-not [Environment]::Is64BitOperatingSystem) {
+  throw "CamHeartBeat requires 64-bit Windows."
 }
 
-function Get-PythonVersion {
-  param([string]$Exe, [string[]]$Args)
-
-  $VersionText = & $Exe @Args -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')"
-  if ($LASTEXITCODE -ne 0 -or -not $VersionText) {
-    throw "Failed to read Python version from $Exe."
-  }
-  return [version]($VersionText.Trim())
+if ([IO.Path]::IsPathRooted($VenvPath)) {
+  $VenvRoot = [IO.Path]::GetFullPath($VenvPath)
+} else {
+  $VenvRoot = [IO.Path]::GetFullPath((Join-Path $ProjectRoot $VenvPath))
 }
+$RuntimeRoot = Join-Path $ProjectRoot ".runtime"
+$RuntimePath = Join-Path $RuntimeRoot "python-3.12.10"
+$RuntimePython = Join-Path $RuntimePath "tools\python.exe"
+$PyExe = Join-Path $VenvRoot "Scripts\python.exe"
 
-function Get-PythonInfo {
-  param([string]$Exe, [string[]]$Args)
-
-  $Lines = @(& $Exe @Args -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'); print(sys.executable)")
-  if ($LASTEXITCODE -ne 0 -or $Lines.Count -lt 2) {
-    throw "Failed to read Python info from $Exe."
-  }
-  return @{
-    Version = [version]($Lines[0].Trim())
-    Exe = $Lines[1].Trim()
-    Args = @()
-    Display = (($Exe + " " + ($Args -join " ")).Trim())
-  }
-}
-
-function Assert-CompatiblePython {
-  param([version]$Version, [string]$Source)
-
-  if ($Version -lt [version]"3.10.0" -or $Version -ge [version]"3.13.0") {
-    throw "$Source is Python $Version. CamHeartBeat requires Python 3.10-3.12. Install Python 3.10/3.11/3.12 and check 'Add python.exe to PATH'."
-  }
-}
-
-function Test-CompatiblePython {
-  param($PythonCommand)
-
-  if ($null -eq $PythonCommand) {
-    return $false
-  }
+function Get-CompatiblePython {
+  param([string]$Exe, [string[]]$PythonArgs = @())
   try {
-    $Version = Get-PythonVersion $PythonCommand.Exe $PythonCommand.Args
-    return ($Version -ge [version]"3.10.0" -and $Version -lt [version]"3.13.0")
-  } catch {
-    return $false
-  }
-}
-
-function Convert-ToCompatiblePythonInfo {
-  param($Candidate)
-
-  try {
-    $Info = Get-PythonInfo $Candidate.Exe $Candidate.Args
-    if ($Info.Version -ge [version]"3.10.0" -and $Info.Version -lt [version]"3.13.0") {
-      return $Info
+    $Lines = @(& $Exe @PythonArgs -I -X utf8 -c "import sys,struct; print('.'.join(map(str,sys.version_info[:3]))); print(struct.calcsize('P')*8)" 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $Lines.Count -lt 2) { return $null }
+    $Version = [version]$Lines[0].Trim()
+    if ($Version -lt [version]"3.10" -or $Version -ge [version]"3.13" -or $Lines[1].Trim() -ne "64") {
+      return $null
     }
+    return @{ Exe = $Exe; Version = $Version }
   } catch {
     return $null
   }
-  return $null
 }
 
-function Resolve-CompatiblePythonCommand {
-  param([string]$Preferred)
-
-  $Candidates = @()
-  if ($Preferred) {
-    $Candidates += @{ Exe = $Preferred; Args = @() }
+function Find-CompatiblePython {
+  if ($Python) {
+    $Info = Get-CompatiblePython $Python
+    if ($null -eq $Info) { throw "Specified Python must be 64-bit Python 3.10, 3.11, or 3.12: $Python" }
+    return $Info
   }
-  if (Get-Command py -ErrorAction SilentlyContinue) {
-    $Candidates += @{ Exe = "py"; Args = @("-3.12") }
-    $Candidates += @{ Exe = "py"; Args = @("-3.11") }
-    $Candidates += @{ Exe = "py"; Args = @("-3.10") }
-    $Candidates += @{ Exe = "py"; Args = @("-3") }
+  if (Test-Path -LiteralPath $RuntimePython) {
+    $Info = Get-CompatiblePython $RuntimePython
+    if ($null -eq $Info) { throw "The project Python runtime is incomplete: $RuntimePath" }
+    return $Info
   }
-  if (Get-Command python -ErrorAction SilentlyContinue) {
-    $Candidates += @{ Exe = "python"; Args = @() }
-  }
-  if (Get-Command python3 -ErrorAction SilentlyContinue) {
-    $Candidates += @{ Exe = "python3"; Args = @() }
-  }
-  $LocalAppData = [Environment]::GetFolderPath("LocalApplicationData")
-  $KnownPaths = @(
-    (Join-Path $LocalAppData "Programs\Python\Python312\python.exe"),
-    (Join-Path $LocalAppData "Programs\Python\Python311\python.exe"),
-    (Join-Path $LocalAppData "Programs\Python\Python310\python.exe")
-  )
-  foreach ($Path in $KnownPaths) {
-    if (Test-Path $Path) {
-      $Candidates += @{ Exe = $Path; Args = @() }
-    }
-  }
-
-  foreach ($Candidate in $Candidates) {
-    $Info = Convert-ToCompatiblePythonInfo $Candidate
-    if ($null -ne $Info) {
-      return $Info
-    }
+  if (Test-Path -LiteralPath $PyExe) {
+    $Info = Get-CompatiblePython $PyExe
+    if ($null -ne $Info) { return $Info }
   }
   return $null
 }
 
-function Install-Python311 {
-  if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-    throw "Compatible Python was not found and winget is unavailable. Install Python 3.11/3.12 manually from https://www.python.org/downloads/ and check 'Add python.exe to PATH'."
+function Install-LocalPython {
+  $PackageUrl = "https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg"
+  $ExpectedHash = "0EB85C2DFCCCCF1B17352DE4C397F69194035B7D37149EACC16F1147D93DE3B8"
+  New-Item -ItemType Directory -Path $RuntimeRoot -Force | Out-Null
+  if (Test-Path -LiteralPath $RuntimePath) {
+    throw "The project Python runtime is incomplete: $RuntimePath"
   }
-
-  Write-Host "Compatible Python 3.10-3.12 was not found."
-  Write-Host "Installing Python 3.11 via winget..."
-  & winget install --id Python.Python.3.11 --source winget --scope user --accept-package-agreements --accept-source-agreements
-  if ($LASTEXITCODE -ne 0) {
-    throw "winget failed to install Python 3.11. Install Python 3.11/3.12 manually and check 'Add python.exe to PATH'."
+  $Id = [guid]::NewGuid().ToString("N")
+  $Archive = Join-Path $RuntimeRoot ("python-3.12.10-" + $Id + ".zip")
+  $Staging = Join-Path $RuntimeRoot ("python-staging-" + $Id)
+  Write-Host "Downloading Python 3.12.10 for this project..."
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  Invoke-WebRequest -Uri $PackageUrl -OutFile $Archive -UseBasicParsing -TimeoutSec 180
+  if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $ExpectedHash) {
+    throw "Python package checksum does not match. Installation stopped."
   }
-
-  $MachinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-  $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-  $env:Path = "$MachinePath;$UserPath"
+  Expand-Archive -LiteralPath $Archive -DestinationPath $Staging
+  $Info = Get-CompatiblePython (Join-Path $Staging "tools\python.exe")
+  if ($null -eq $Info) { throw "Downloaded Python runtime could not be started." }
+  Move-Item -LiteralPath $Staging -Destination $RuntimePath
+  return Get-CompatiblePython $RuntimePython
 }
 
-$PythonCommand = Resolve-CompatiblePythonCommand $Python
-$NeedsPythonInstall = ($null -eq $PythonCommand)
-if ($NeedsPythonInstall) {
-  if ($InstallPython) {
-    Install-Python311
-    $PythonCommand = Resolve-CompatiblePythonCommand $Python
-  } else {
-    throw "Compatible Python was not found. Run install.bat to auto-install Python 3.11, or install Python 3.10-3.12 manually and check 'Add python.exe to PATH'."
+$PythonInfo = Find-CompatiblePython
+if ($null -eq $PythonInfo) {
+  if (-not $InstallPython) {
+    throw "64-bit Python 3.10-3.12 was not found. Run start.bat to install it automatically."
   }
+  $PythonInfo = Install-LocalPython
 }
-
-if ($null -eq $PythonCommand) {
-  throw "Python 3.11 installation finished, but no compatible Python command was found. Close this window and double-click install.bat again, or install Python manually with PATH enabled."
-}
-
-$BasePythonVersion = $PythonCommand.Version
-Assert-CompatiblePython $BasePythonVersion ("Base Python command '" + $PythonCommand.Exe + "'")
+if ($null -eq $PythonInfo) { throw "No compatible Python runtime is available." }
 
 if ($NoHardware) {
-  $Requirements = "requirements-platform-basic.txt"
-  Write-Host "Installing minimal camera/rPPG dependencies without CMS50E/BLE extras."
+  $Requirements = Join-Path $ProjectRoot "requirements-platform-basic.txt"
 } else {
-  $Requirements = "requirements-platform.txt"
-  Write-Host "Installing full Web data-collection dependencies."
+  $Requirements = Join-Path $ProjectRoot "requirements-platform.txt"
 }
-
-if (-not (Test-Path $Requirements)) {
-  throw "Requirements file not found: $Requirements"
-}
+if (-not (Test-Path -LiteralPath $Requirements)) { throw "Requirements file not found: $Requirements" }
 
 Write-Host "Project: $ProjectRoot"
-Write-Host "Virtual environment: $VenvPath"
-Write-Host ("Base Python: " + $BasePythonVersion)
-
-$PyExe = Join-Path $ProjectRoot (Join-Path $VenvPath "Scripts\python.exe")
-if (Test-Path $PyExe) {
-  $VenvPythonVersion = Get-PythonVersion $PyExe @()
-  Write-Host ("Existing venv Python: " + $VenvPythonVersion)
-  if ($VenvPythonVersion -lt [version]"3.10.0" -or $VenvPythonVersion -ge [version]"3.13.0") {
-    Write-Host "Existing .venv uses an incompatible Python version. Recreating .venv..."
-    $ResolvedVenv = Resolve-Path -LiteralPath $VenvPath
-    if (-not $ResolvedVenv.Path.StartsWith($ProjectRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-      throw "Refusing to remove venv outside project: $($ResolvedVenv.Path)"
-    }
-    Remove-Item -LiteralPath $ResolvedVenv.Path -Recurse -Force
+Write-Host "Python: $($PythonInfo.Exe) ($($PythonInfo.Version))"
+Write-Host "Environment: $VenvRoot"
+if (Test-Path -LiteralPath $VenvRoot) {
+  if (-not (Test-Path -LiteralPath $PyExe) -or $null -eq (Get-CompatiblePython $PyExe)) {
+    throw "Existing virtual environment is incomplete or incompatible: $VenvRoot"
   }
+} else {
+  & $PythonInfo.Exe -I -X utf8 -m venv $VenvRoot
+  if ($LASTEXITCODE -ne 0) { throw "Could not create the virtual environment." }
 }
 
-if (-not (Test-Path $VenvPath)) {
-  Write-Host ("Python command: " + $PythonCommand.Exe)
-  if ($PythonCommand.Display) {
-    Write-Host ("Detected from: " + $PythonCommand.Display)
-  }
-  & $PythonCommand.Exe -m venv $VenvPath
+Write-Host "Installing project dependencies..."
+& $PyExe -I -X utf8 -m pip install --disable-pip-version-check -r $Requirements
+if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed. Check the network and retry." }
+if ($NoHardware) {
+  $Imports = "import flask,cv2,numpy,scipy,imageio_ffmpeg"
+} else {
+  $Imports = "import flask,cv2,numpy,scipy,imageio_ffmpeg,hid,bleak,serial"
 }
-
-$PyExe = Join-Path $ProjectRoot (Join-Path $VenvPath "Scripts\python.exe")
-if (-not (Test-Path $PyExe)) {
-  throw "Virtual environment Python not found: $PyExe"
+& $PyExe -I -X utf8 -c $Imports
+if ($LASTEXITCODE -ne 0) { throw "Installed dependencies could not be imported." }
+if (-not $NoHardware) {
+  $Hash = (Get-FileHash -LiteralPath $Requirements -Algorithm SHA256).Hash
+  Set-Content -LiteralPath (Join-Path $VenvRoot "camheartbeat-requirements.sha256") -Value $Hash -Encoding ASCII -NoNewline
 }
-
-$VenvPythonVersion = Get-PythonVersion $PyExe @()
-Assert-CompatiblePython $VenvPythonVersion "Virtual environment"
-
-& $PyExe -m pip install --upgrade pip setuptools wheel
-& $PyExe -m pip install -r $Requirements
-
-Write-Host ""
-Write-Host "Install complete."
-Write-Host "Start the platform with:"
-Write-Host "  .\$VenvPath\Scripts\python.exe run_platform.py"
-Write-Host ""
-Write-Host "Then open:"
-Write-Host "  http://127.0.0.1:5000"
+Write-Host "Installation complete."
