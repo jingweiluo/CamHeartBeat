@@ -1,0 +1,41 @@
+{
+  "rows": [
+    {
+      "start": 0,
+      "stop": 960,
+      "start_s": 0.0,
+      "end_s": 32.0,
+      "rppg_rr_bpm": 32.19331031458867,
+      "rppg_valid": true,
+      "rppg_reason": "numeric_range_only",
+      "visual_rr_bpm": 31.81382487055392,
+      "visual_valid": true,
+      "visual_reason": "numeric_range_only"
+    }
+  ],
+  "provenance": {
+    "video": "C:\\Users\\DELL\\Desktop\\东风-健康座舱\\03_项目代码\\RR\\runs\\integration_validation\\inputs\\synthetic_face_crop.avi",
+    "reported_fps": 30.0,
+    "used_source_fps": 30.0,
+    "decoded_source_frames": 960,
+    "target_fs": 30,
+    "n_frames": 960,
+    "timing": "explicit nominal frame_index/fps assumption",
+    "face_crop": true,
+    "face_mode": "provided crop",
+    "sampling": "nearest frame resampling",
+    "synchronization_verified": false,
+    "route": "both",
+    "frontend_sha256": "82221b2f574d94c94b2ddd9f80e725242b9e2ce1aa875a06c7afea964f94b656",
+    "chunk_frames": 640,
+    "stride_frames": 320,
+    "head_sha256": {
+      "rppg": "a8cb51b8728637fd942a7d3fcc388105804e373b3542431cc5dbb95799bc89cd",
+      "visual": "484d98c4a4f7b583e6af4ac3cd0d4a9bababa9ef16e709fc9b9f7368e403c12d"
+    },
+    "shared_forward": true,
+    "visual_head_receives_scalar_rppg": false,
+    "validation_status": "experimental; not shown to outperform a constant baseline",
+    "valid_definition": "input usability and numeric range only, not measured accuracy"
+  }
+}

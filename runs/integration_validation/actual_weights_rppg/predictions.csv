@@ -1,0 +1,4 @@
+start,stop,start_s,end_s,rr_bpm,valid,reason
+0,960,0.0,32.0,31.799468602413736,True,numeric_range_only
+150,1110,5.0,37.0,31.771288125458792,True,numeric_range_only
+300,1260,10.0,42.0,31.799468602413736,True,numeric_range_only

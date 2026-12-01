@@ -1,0 +1,2 @@
+start,stop,start_s,end_s,rppg_rr_bpm,rppg_valid,rppg_reason,visual_rr_bpm,visual_valid,visual_reason
+0,960,0.0,32.0,32.19331031458867,True,numeric_range_only,31.81382487055392,True,numeric_range_only

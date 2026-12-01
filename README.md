@@ -1,5 +1,11 @@
 # CamHeartBeat：摄像头实时心率检测 Demo
 
+## 呼吸频率两路线模块
+
+本地已在 `Data_collection` 分支加入呼吸频率训练、验证和离线推理代码，详见
+[README_RESPIRATION.md](README_RESPIRATION.md)。入口为 `python -m respiration --help`。
+新增模块使用独立的可选依赖，不改变现有采集页面和心率、血压、血氧功能。
+
 CamHeartBeat 是一个在本地 Mac 上运行的实时 rPPG 心率估计 demo 集合。仓库包含多个入口：
 
 - `base_rppg.py`：CPU 传统算法 demo，同时计算 `POS` 和 `CHROM`。

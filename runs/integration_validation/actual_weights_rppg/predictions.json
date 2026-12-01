@@ -1,0 +1,40 @@
+{
+  "rows": [
+    {
+      "start": 0,
+      "stop": 960,
+      "start_s": 0.0,
+      "end_s": 32.0,
+      "rr_bpm": 31.799468602413736,
+      "valid": true,
+      "reason": "numeric_range_only"
+    },
+    {
+      "start": 150,
+      "stop": 1110,
+      "start_s": 5.0,
+      "end_s": 37.0,
+      "rr_bpm": 31.771288125458792,
+      "valid": true,
+      "reason": "numeric_range_only"
+    },
+    {
+      "start": 300,
+      "stop": 1260,
+      "start_s": 10.0,
+      "end_s": 42.0,
+      "rr_bpm": 31.799468602413736,
+      "valid": true,
+      "reason": "numeric_range_only"
+    }
+  ],
+  "provenance": {
+    "route": "rppg_to_RR",
+    "input": "C:\\Users\\DELL\\Desktop\\东风-健康座舱\\03_项目代码\\RR\\runs\\integration_validation\\inputs\\synthetic_rppg.npy",
+    "fs": 30.0,
+    "rr_checkpoint_sha256": "a8cb51b8728637fd942a7d3fcc388105804e373b3542431cc5dbb95799bc89cd",
+    "window_s": 32.0,
+    "validation_status": "experimental; not shown to outperform a constant baseline",
+    "valid_definition": "finite nonflat input and prediction within configured range only"
+  }
+}
