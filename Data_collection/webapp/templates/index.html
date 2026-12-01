@@ -14,11 +14,57 @@
   </header>
 
   <div class="wrap">
-    <!-- 左列：视频 + 波形 -->
+    <!-- 左列：视频 + 设备 + 波形 -->
     <div>
       <div class="card">
         <h2>实时预览</h2>
         <div class="video-box"><img id="videoFeed" src="/video_feed" alt="preview" /></div>
+      </div>
+
+      <div class="device-grid">
+        <div class="card">
+          <h2>BCG 设备（UART）</h2>
+          <div class="row">
+            <label for="bcgPort">串口</label>
+            <select id="bcgPort"><option value="">未发现串口</option></select>
+            <button id="refreshBcgPorts" class="secondary">刷新</button>
+            <button id="startBcg">连接 BCG</button>
+            <button id="stopBcg" class="secondary">断开</button>
+            <span id="bcgPill" class="pill off">未连接</span>
+          </div>
+          <div class="bpm-grid">
+            <div class="bpm-cell pos"><div class="name">BCG 心率</div>
+              <div><span class="val pos" id="bcgHr">--</span><span class="unit">BPM</span></div></div>
+            <div class="bpm-cell chrom"><div class="name">BCG 呼吸率</div>
+              <div><span class="val chrom" id="bcgResp">--</span><span class="unit">次/分</span></div></div>
+          </div>
+          <div class="meta" id="bcgMeta">未连接。打开 BCG 电源，选择对应串口。</div>
+          <div class="canvas-label">压电原始信号（25 Hz，最近 10 秒，显示时自动缩放）</div>
+          <canvas id="bcgCanvas" width="600" height="80"></canvas>
+          <div class="hint">设备需保持静止约 25 秒后输出心率和呼吸率。BCG 当前仅实时显示，不随会话保存。</div>
+        </div>
+
+        <div class="card">
+          <h2>血氧仪参考（康泰 CMS50E）</h2>
+          <div class="row">
+            <button id="startOxi">连接血氧仪</button>
+            <button id="stopOxi" class="secondary">断开</button>
+            <span id="oxiPill" class="pill off">未连接</span>
+          </div>
+          <div class="bpm-grid">
+            <div class="bpm-cell chrom">
+              <div class="name">SpO₂</div>
+              <div><span class="val chrom" id="spo2Val">--</span><span class="unit">%</span></div>
+            </div>
+            <div class="bpm-cell pos">
+              <div class="name">脉率 (参考)</div>
+              <div><span class="val pos" id="prVal">--</span><span class="unit">BPM</span></div>
+            </div>
+          </div>
+          <div class="meta" id="oxiMeta">未连接。插入手指后可作为 rPPG 心率的参考真值。</div>
+          <div class="canvas-label" style="margin-top:12px">脉搏波（血氧仪实时）</div>
+          <canvas id="plethCanvas" width="600" height="80"></canvas>
+        </div>
       </div>
 
       <div class="card">
@@ -30,7 +76,7 @@
       </div>
     </div>
 
-    <!-- 右列：控制 + 读数 + 会话列表 -->
+    <!-- 右列：控制 + 视频读数 + 会话列表 -->
     <div>
       <div class="card">
         <h2>摄像头</h2>
@@ -124,50 +170,6 @@
       </div>
 
       <div class="card">
-        <h2>BCG 设备（UART）</h2>
-        <div class="row">
-          <label for="bcgPort">串口</label>
-          <select id="bcgPort"><option value="">未发现串口</option></select>
-          <button id="refreshBcgPorts" class="secondary">刷新</button>
-          <button id="startBcg">连接 BCG</button>
-          <button id="stopBcg" class="secondary">断开</button>
-          <span id="bcgPill" class="pill off">未连接</span>
-        </div>
-        <div class="bpm-grid">
-          <div class="bpm-cell pos"><div class="name">BCG 心率</div>
-            <div><span class="val pos" id="bcgHr">--</span><span class="unit">BPM</span></div></div>
-          <div class="bpm-cell chrom"><div class="name">BCG 呼吸率</div>
-            <div><span class="val chrom" id="bcgResp">--</span><span class="unit">次/分</span></div></div>
-        </div>
-        <div class="meta" id="bcgMeta">未连接。打开 BCG 电源，选择对应串口。</div>
-        <div class="canvas-label">压电原始信号（25 Hz，最近 10 秒，显示时自动缩放）</div>
-        <canvas id="bcgCanvas" width="600" height="80"></canvas>
-        <div class="hint">设备需保持静止约 25 秒后输出心率和呼吸率。BCG 当前仅实时显示，不随会话保存。</div>
-      </div>
-
-      <div class="card">
-        <h2>血氧仪参考（康泰 CMS50E）</h2>
-        <div class="row">
-          <button id="startOxi">连接血氧仪</button>
-          <button id="stopOxi" class="secondary">断开</button>
-          <span id="oxiPill" class="pill off">未连接</span>
-        </div>
-        <div class="bpm-grid">
-          <div class="bpm-cell chrom">
-            <div class="name">SpO₂</div>
-            <div><span class="val chrom" id="spo2Val">--</span><span class="unit">%</span></div>
-          </div>
-          <div class="bpm-cell pos">
-            <div class="name">脉率 (参考)</div>
-            <div><span class="val pos" id="prVal">--</span><span class="unit">BPM</span></div>
-          </div>
-        </div>
-        <div class="meta" id="oxiMeta">未连接。插入手指后可作为 rPPG 心率的参考真值。</div>
-        <div class="canvas-label" style="margin-top:12px">脉搏波（血氧仪实时）</div>
-        <canvas id="plethCanvas" width="600" height="80"></canvas>
-      </div>
-
-      <div class="card">
         <h2>蓝牙心率带（Polar OH1）</h2>
         <div class="row">
           <button id="startBle">连接 OH1</button>
@@ -228,10 +230,12 @@
 
       <div class="card">
         <h2>已采集会话</h2>
-        <table>
-          <thead><tr><th>路径</th><th>受试者</th><th>环境</th><th>帧数</th><th>fps</th></tr></thead>
-          <tbody id="sessionRows"><tr><td colspan="5" style="color:var(--muted)">暂无</td></tr></tbody>
-        </table>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="已采集会话">
+          <table>
+            <thead><tr><th>路径</th><th>受试者</th><th>环境</th><th>帧数</th><th>fps</th></tr></thead>
+            <tbody id="sessionRows"><tr><td colspan="5" style="color:var(--muted)">暂无</td></tr></tbody>
+          </table>
+        </div>
         <button id="refreshSessions" class="secondary" style="margin-top:10px">刷新列表</button>
       </div>
     </div>

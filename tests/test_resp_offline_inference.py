@@ -43,7 +43,7 @@ def test_label_free_rppg_windows_and_invalid_input_are_retained(heads,tmp_path):
     path=tmp_path/'rppg.npy';np.save(path,signal)
     result=infer_rppg(SimpleNamespace(checkpoint=heads[0],device='cpu',input=path,fs=30,stride_s=5,output=tmp_path/'result'))
     assert result['n_windows']==3
-    saved=json.loads((tmp_path/'result/predictions.json').read_text())
+    saved=json.loads((tmp_path/'result/predictions.json').read_text(encoding='utf-8'))
     assert saved['provenance']['route']=='rppg_to_RR'
     assert not any('reference' in r for r in saved['rows'])
 
@@ -164,7 +164,7 @@ def test_both_routes_run_on_unlabelled_video_and_cleanup_mmap(heads,tmp_path,mon
         frontend_sha256=hashlib.sha256(front.read_bytes()).hexdigest())
     result=infer_video(args)
     assert result['n_windows']==1
-    saved=json.loads((tmp_path/'out/predictions.json').read_text())
+    saved=json.loads((tmp_path/'out/predictions.json').read_text(encoding='utf-8'))
     assert saved['rows'][0]['rppg_rr_bpm']==20 and saved['rows'][0]['visual_rr_bpm']==18
     assert saved['provenance']['shared_forward']
     assert not saved['provenance']['visual_head_receives_scalar_rppg']

@@ -156,7 +156,7 @@ class Engine:
                     try:
                         resp_rgb = mean_rgb if processor.respiration_face_detected else None
                         self.respiration.update(resp_rgb, mono_ts, enabled=self.infer_enabled)
-                        face = processor.overlay_geometry()[0] if processor.respiration_face_detected else None
+                        face = processor.detect_visual_face(frame) if self.infer_enabled else None
                         self.respiration_visual.update(frame, face, mono_ts, enabled=self.infer_enabled)
                     except Exception as exc:  # noqa: BLE001
                         self.respiration.fail(exc)

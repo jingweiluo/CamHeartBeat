@@ -19,6 +19,10 @@ function renderRespiration(respiration) {
     collecting: `采集中：${(r.seconds || 0).toFixed(1)} / ${r.window_seconds || 32} 秒。`,
     processing: "正在后台运行视觉 TCN，首次计算可能较慢。",
     waiting_worker: "正在等待上次已过期的计算结束，随后开始新的推理。",
+    face_missing: "暂时未检测到人脸；" + (r.rate == null ? "尚无有效读数。" :
+      `保留上次估计，数据延迟约 ${r.age_seconds == null ? "--" : r.age_seconds.toFixed(1)} 秒。`),
+    waiting_frame: "画面暂时未更新；" + (r.rate == null ? "尚无有效读数。" :
+      `保留上次估计，数据延迟约 ${r.age_seconds == null ? "--" : r.age_seconds.toFixed(1)} 秒。`),
     measuring: `视觉 TCN 实验估计；数据延迟约 ${r.age_seconds == null ? "--" : r.age_seconds.toFixed(1)} 秒` +
       (r.busy ? "，正在计算下一窗口。" : "。"),
     low_signal: "信号不足，请保持人脸可见并尽量静止。",
