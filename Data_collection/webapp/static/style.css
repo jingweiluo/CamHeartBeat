@@ -51,8 +51,38 @@ header .sub { color: var(--muted); font-size: 12px; }
   margin-bottom: 16px;
 }
 .card h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
-.video-box { background: #000; border-radius: 10px; overflow: hidden; line-height: 0; }
-.video-box img { width: 100%; max-height: clamp(240px, 42vh, 420px); object-fit: contain; display: block; }
+.video-box { height: 620px; display: flex; flex-direction: column; background: #000; border-radius: 10px; overflow: hidden; }
+.video-box img { width: 100%; flex: 1; min-height: 0; object-fit: contain; display: block; }
+.video-readings { padding: 10px 16px; background: #10161d; line-height: 1.7; }
+.video-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; min-height: 30px; }
+.video-line > strong { min-width: 2em; }
+.video-line > span { max-width: 100%; }
+.video-line small { color: var(--muted); font-size: 10px; }
+.truth-line { color: #91ebbb; }
+.prediction-line { color: #b4d5ff; border-top: 1px solid #293440; padding-top: 4px; margin-top: 4px; }
+.truth-panel { border: 2px solid #66d99c; box-shadow: 0 0 0 3px rgba(102,217,156,.10); }
+.truth-heading { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
+.truth-heading h2 { margin: 0; color: #91ebbb; }
+.truth-heading > span { color: #8ba99a; font-size: 11px; }
+.truth-panel .device-grid { margin: 0; gap: 18px; }
+.reference-card { min-width: 0; }
+.reference-card + .reference-card { border-left: 1px solid #354a41; padding-left: 18px; }
+.card h3 { color: var(--muted); font-size: 13px; font-weight: 600; margin: 0 0 12px; }
+.truth-waveform { border-top: 1px solid #354a41; margin-top: 16px; padding-top: 10px; }
+.truth-waveform canvas { height: 84px; }
+.indexed-heading { display: flex; align-items: center; gap: 10px; }
+.index-badge { display: inline-grid; place-items: center; min-width: 26px; height: 26px; border-radius: 6px; background: #303d52; color: #b9d7ff; font-size: 15px; }
+.camera-panel { padding: 0; overflow: hidden; }
+.camera-panel .panel-title { padding: 16px; margin: 0; color: var(--text); }
+.vital-section { min-width: 0; padding: 12px 16px 14px; border-top: 1px solid #414b59; }
+.section-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.heart-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.hrv-strip { display: flex; align-items: baseline; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: 12px; }
+.hrv-strip strong { margin-left: auto; font-size: 28px; color: var(--chrom); }
+.vital-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid #414b59; }
+.vital-split .vital-section { border-top: 0; }
+.vital-split .vital-section + .vital-section { border-left: 1px solid #414b59; }
+.vitals-controls { padding: 0 16px 16px; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
 .row:last-child { margin-bottom: 0; }
 label { color: var(--muted); font-size: 12px; }
@@ -91,6 +121,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .bpm-cell { min-width: 0; overflow-wrap: anywhere; background: var(--panel-2); border-radius: 8px; padding: 12px; }
 .bpm-cell .name { font-size: 12px; color: var(--muted); }
 .bpm-cell .val { font-size: 40px; font-weight: 700; line-height: 1.1; }
+.heart-grid .val, .respiration-grid .val, .vital-split .val { font-size: 32px; }
 .bpm-cell .val.pos { color: var(--pos); }
 .bpm-cell .val.chrom { color: var(--chrom); }
 .bpm-cell .unit { font-size: 13px; color: var(--muted); margin-left: 4px; }
@@ -122,16 +153,23 @@ th { color: var(--muted); font-weight: 600; }
 
 @media (max-width: 1100px) {
   .wrap { grid-template-columns: minmax(0, 1fr); }
+  .video-box { height: min(620px, 80vw); min-height: 420px; }
 }
 @media (max-width: 600px) {
   header { padding: 12px 16px; gap: 8px 12px; }
   .wrap { padding: 14px 16px; }
   .device-grid { grid-template-columns: minmax(0, 1fr); }
+  .reference-card + .reference-card { border-left: 0; border-top: 1px solid #354a41; padding: 16px 0 0; }
+  .video-readings { padding: 8px 10px; font-size: 12px; }
+  .heart-grid .bpm-cell { padding: 8px; }
+  .heart-grid .val, .vital-split .val { font-size: 26px; }
+  .heart-grid .unit { font-size: 10px; }
 }
 @media (max-width: 400px) {
   .bpm-cell .val { font-size: 30px; }
 }
 
 @media (max-width: 500px) {
-  .metric-grid, .respiration-grid { grid-template-columns: minmax(0, 1fr); }
+  .metric-grid, .respiration-grid, .heart-grid, .vital-split { grid-template-columns: minmax(0, 1fr); }
+  .vital-split .vital-section + .vital-section { border-left: 0; border-top: 1px solid #414b59; }
 }

@@ -13,239 +13,210 @@
     <span id="statusPill" class="pill off" style="margin-left:auto">摄像头关闭</span>
   </header>
 
-  <div class="wrap">
-    <!-- 左列：视频 + 设备 + 波形 -->
-    <div>
-      <div class="card">
+  <main class="wrap">
+    <div class="preview-column">
+      <section class="card">
         <h2>实时预览</h2>
-        <div class="video-box"><img id="videoFeed" src="/video_feed" alt="preview" /></div>
-      </div>
-
-      <div class="device-grid">
-        <div class="card">
-          <h2>BCG 设备（UART）</h2>
-          <div class="row">
-            <label for="bcgPort">串口</label>
-            <select id="bcgPort"><option value="">未发现串口</option></select>
-            <button id="refreshBcgPorts" class="secondary">刷新</button>
-            <button id="startBcg">连接 BCG</button>
-            <button id="stopBcg" class="secondary">断开</button>
-            <span id="bcgPill" class="pill off">未连接</span>
+        <div class="video-box">
+          <div class="video-readings">
+            <div class="video-line truth-line">
+              <strong>真值</strong>
+              <span>CMS50E 血氧 <b id="previewSpo2">--</b> %</span>
+              <span>脉率 <b id="previewPr">--</b> BPM</span>
+              <span>OH1 心率 <b id="previewOh1">--</b> BPM</span>
+            </div>
+            <div class="video-line prediction-line">
+              <strong>预测</strong>
+              <span>RhythmFormer <b id="previewHr">--</b> BPM <small id="previewHrAge"></small></span>
+              <span>呼吸 <b id="previewResp">--</b> 次/分 <small id="previewRespAge"></small></span>
+              <span>血压 <b id="previewBp">--/--</b> mmHg</span>
+              <span>血氧 <b id="previewVideoSpo2">--</b> %</span>
+            </div>
           </div>
-          <div class="bpm-grid">
-            <div class="bpm-cell pos"><div class="name">BCG 心率</div>
-              <div><span class="val pos" id="bcgHr">--</span><span class="unit">BPM</span></div></div>
-            <div class="bpm-cell chrom"><div class="name">BCG 呼吸率</div>
-              <div><span class="val chrom" id="bcgResp">--</span><span class="unit">次/分</span></div></div>
-          </div>
-          <div class="meta" id="bcgMeta">未连接。打开 BCG 电源，选择对应串口。</div>
-          <div class="canvas-label">压电原始信号（25 Hz，最近 10 秒，显示时自动缩放）</div>
-          <canvas id="bcgCanvas" width="600" height="80"></canvas>
-          <div class="hint">设备需保持静止约 25 秒后输出心率和呼吸率。BCG 当前仅实时显示，不随会话保存。</div>
+          <img id="videoFeed" src="/video_feed" alt="摄像头实时画面" />
         </div>
+      </section>
 
-        <div class="card">
-          <h2>血氧仪参考（康泰 CMS50E）</h2>
-          <div class="row">
-            <button id="startOxi">连接血氧仪</button>
-            <button id="stopOxi" class="secondary">断开</button>
-            <span id="oxiPill" class="pill off">未连接</span>
-          </div>
-          <div class="bpm-grid">
-            <div class="bpm-cell chrom">
-              <div class="name">SpO₂</div>
-              <div><span class="val chrom" id="spo2Val">--</span><span class="unit">%</span></div>
+      <section class="card truth-panel">
+        <div class="truth-heading"><h2>真值参考</h2><span>Ground Truth</span></div>
+        <div class="device-grid">
+          <div class="reference-card">
+            <h3>指夹血氧仪（康泰 CMS50E）</h3>
+            <div class="row">
+              <button id="startOxi">连接血氧仪</button>
+              <button id="stopOxi" class="secondary">断开</button>
+              <span id="oxiPill" class="pill off">未连接</span>
             </div>
-            <div class="bpm-cell pos">
-              <div class="name">脉率 (参考)</div>
-              <div><span class="val pos" id="prVal">--</span><span class="unit">BPM</span></div>
+            <div class="bpm-grid">
+              <div class="bpm-cell chrom"><div class="name">SpO₂</div>
+                <div><span class="val chrom" id="spo2Val">--</span><span class="unit">%</span></div></div>
+              <div class="bpm-cell pos"><div class="name">脉率（参考）</div>
+                <div><span class="val pos" id="prVal">--</span><span class="unit">BPM</span></div></div>
             </div>
+            <div class="meta" id="oxiMeta">未连接。插入手指后可作为 rPPG 心率的参考真值。</div>
           </div>
-          <div class="meta" id="oxiMeta">未连接。插入手指后可作为 rPPG 心率的参考真值。</div>
-          <div class="canvas-label" style="margin-top:12px">脉搏波（血氧仪实时）</div>
+          <div class="reference-card">
+            <h3>臂带（Polar OH1）</h3>
+            <div class="row">
+              <button id="startBle">连接 OH1</button>
+              <button id="stopBle" class="secondary">断开</button>
+              <span id="blePill" class="pill off">未连接</span>
+            </div>
+            <div class="bpm-grid">
+              <div class="bpm-cell pos"><div class="name">心率（OH1）</div>
+                <div><span class="val pos" id="bleHr">--</span><span class="unit">BPM</span></div></div>
+              <div class="bpm-cell chrom"><div class="name">RR 间期</div>
+                <div><span class="val chrom" id="bleRr" style="font-size:22px">--</span><span class="unit">ms</span></div></div>
+            </div>
+            <div class="meta" id="bleMeta">未连接。戴上臂带激活后连接（勿被手机 App 占用）。</div>
+          </div>
+        </div>
+        <div class="truth-waveform">
+          <div class="canvas-label">脉搏波（CMS50E 血氧仪实时）</div>
           <canvas id="plethCanvas" width="600" height="80"></canvas>
         </div>
-      </div>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <h2>rPPG 波形 / 频谱</h2>
         <div class="canvas-label">脉搏波（<span id="waveMethod">POS</span>）</div>
         <canvas id="waveCanvas" width="600" height="90"></canvas>
         <div class="canvas-label">频谱（峰值 <span id="peakBpm">--</span> BPM）</div>
         <canvas id="specCanvas" width="600" height="90"></canvas>
-      </div>
+      </section>
     </div>
 
-    <!-- 右列：控制 + 视频读数 + 会话列表 -->
-    <div>
-      <div class="card">
-        <h2>摄像头</h2>
+    <div class="metrics-column">
+      <section class="card bcg-panel">
+        <h2 class="indexed-heading"><span class="index-badge">1</span> BCG 设备（UART）</h2>
         <div class="row">
-          <label>设备</label>
-          <select id="cameraSelect"><option value="0">摄像头 0</option></select>
-          <button id="refreshCams" class="secondary">扫描</button>
-        </div>
-        <div class="row">
-          <label>分辨率</label>
-          <input type="number" id="camW" value="640" />
-          <span style="color:var(--muted)">×</span>
-          <input type="number" id="camH" value="480" />
-          <label>FPS</label>
-          <input type="number" id="camFps" value="30" />
-        </div>
-        <div class="row">
-          <button id="startCam">开启摄像头</button>
-          <button id="stopCam" class="secondary">关闭</button>
-          <button id="resetSig" class="secondary">重置信号</button>
-        </div>
-        <div class="meta" id="camMeta">未开启。</div>
-      </div>
-
-      <div class="card">
-        <h2>在线心率推理</h2>
-        <div class="row">
-          <div class="checkbox-row">
-            <input type="checkbox" id="inferToggle" checked />
-            <label for="inferToggle">启用推理</label>
-          </div>
-          <label>显示算法</label>
-          <select id="methodSelect">
-            <option value="pos">POS</option>
-            <option value="chrom">CHROM</option>
-          </select>
+          <label for="bcgPort">串口</label>
+          <select id="bcgPort"><option value="">未发现串口</option></select>
+          <button id="refreshBcgPorts" class="secondary">刷新</button>
+          <button id="startBcg">连接 BCG</button>
+          <button id="stopBcg" class="secondary">断开</button>
+          <span id="bcgPill" class="pill off">未连接</span>
         </div>
         <div class="bpm-grid">
-          <div class="bpm-cell pos">
-            <div class="name">POS</div>
-            <div><span class="val pos" id="posBpm">--</span><span class="unit">BPM</span></div>
-            <div class="confbar"><div id="posConf"></div></div>
-          </div>
-          <div class="bpm-cell chrom">
-            <div class="name">CHROM</div>
-            <div><span class="val chrom" id="chromBpm">--</span><span class="unit">BPM</span></div>
-            <div class="confbar"><div id="chromConf"></div></div>
-          </div>
+          <div class="bpm-cell pos"><div class="name">BCG 心率</div>
+            <div><span class="val pos" id="bcgHr">--</span><span class="unit">BPM</span></div></div>
+          <div class="bpm-cell chrom"><div class="name">BCG 呼吸率</div>
+            <div><span class="val chrom" id="bcgResp">--</span><span class="unit">次/分</span></div></div>
         </div>
-        <div class="meta" id="inferMeta">等待信号积累（约 10-15 秒）…</div>
-      </div>
+        <div class="meta" id="bcgMeta">未连接。打开 BCG 电源，选择对应串口。</div>
+        <div class="canvas-label">压电原始信号（25 Hz，最近 10 秒，显示时自动缩放）</div>
+        <canvas id="bcgCanvas" width="600" height="80"></canvas>
+        <div class="hint">设备需保持静止约 25 秒后输出心率和呼吸率。BCG 当前仅实时显示，不随会话保存。</div>
+      </section>
 
-      <div class="card">
-        <h2>RhythmFormer 心率与心率变异性</h2>
-        <div class="bpm-grid">
-          <div class="bpm-cell pos">
-            <div class="name">预测心率</div>
-            <div><span class="val pos" id="rhythmHr">--</span><span class="unit">BPM</span></div>
+      <section class="card camera-panel">
+        <h2 class="indexed-heading panel-title"><span class="index-badge">2</span> 摄像头预测指标</h2>
+        <div class="vital-section">
+          <h3>摄像头设置</h3>
+          <div class="row">
+            <label for="cameraSelect">设备</label>
+            <select id="cameraSelect"><option value="0">摄像头 0</option></select>
+            <button id="refreshCams" class="secondary">扫描</button>
           </div>
-          <div class="bpm-cell chrom">
-            <div class="name">心率变异性（RMSSD）</div>
-            <div><span class="val chrom" id="rhythmRmssd">--</span><span class="unit">ms</span></div>
+          <div class="row">
+            <label>分辨率</label>
+            <input type="number" id="camW" value="640" aria-label="宽度" />
+            <span style="color:var(--muted)">×</span>
+            <input type="number" id="camH" value="480" aria-label="高度" />
+            <label for="camFps">FPS</label><input type="number" id="camFps" value="30" />
           </div>
+          <div class="row">
+            <button id="startCam">开启摄像头</button>
+            <button id="stopCam" class="secondary">关闭</button>
+            <button id="resetSig" class="secondary">重置信号</button>
+          </div>
+          <div class="meta" id="camMeta">未开启。</div>
         </div>
-        <div class="meta" id="rhythmHrMeta">等待连续人脸信号。</div>
-        <div class="meta" id="rhythmHrvMeta">等待连续信号。</div>
-        <div class="hint">基于 rPPG 推导的 PRV（脉率变异性）/HRV 估计，至少需要 60 秒连续信号；CPU 计算可能持续数分钟。仅供研究，不用于医疗判断。</div>
-      </div>
 
-      <div class="card">
-        <h2>呼吸率（视频估计）</h2>
-        <div class="respiration-grid">
-          <div class="bpm-cell pos">
-            <div class="name">RhythmFormer + RRWaveNet</div>
-            <div><span class="val pos" id="rppgResp">--</span><span class="unit">次/分</span></div>
-            <div class="meta" id="rppgRespMeta">等待连续人脸信号。</div>
+        <div class="vital-section">
+          <div class="section-heading">
+            <h3>心率</h3>
+            <div class="checkbox-row"><input type="checkbox" id="inferToggle" checked /><label for="inferToggle">启用推理</label></div>
           </div>
-          <div class="bpm-cell chrom">
-            <div class="name">RhythmFormer + 视觉 TCN（实验）</div>
-            <div><span class="val pos" id="cameraResp">--</span><span class="unit">次/分</span></div>
-            <div class="meta" id="cameraRespMeta">等待连续人脸信号。</div>
+          <div class="heart-grid">
+            <div class="bpm-cell pos"><div class="name">POS</div>
+              <div><span class="val pos" id="posBpm">--</span><span class="unit">BPM</span></div>
+              <div class="confbar"><div id="posConf"></div></div></div>
+            <div class="bpm-cell chrom"><div class="name">CHROM</div>
+              <div><span class="val chrom" id="chromBpm">--</span><span class="unit">BPM</span></div>
+              <div class="confbar"><div id="chromConf"></div></div></div>
+            <div class="bpm-cell pos"><div class="name">RhythmFormer</div>
+              <div><span class="val pos" id="rhythmHr">--</span><span class="unit">BPM</span></div></div>
           </div>
-          <div class="bpm-cell pos">
-            <div class="name">POS + AM</div>
-            <div><span class="val pos" id="posAmResp">--</span><span class="unit">次/分</span></div>
-            <div class="meta" id="posAmRespMeta">等待连续人脸信号。</div>
-          </div>
+          <div class="meta" id="inferMeta">等待信号积累（约 10-15 秒）…</div>
+          <div class="meta" id="rhythmHrMeta">等待连续人脸信号。</div>
+          <div class="hrv-strip"><span>心率变异性（RMSSD）</span><strong id="rhythmRmssd">--</strong><span>ms</span></div>
+          <div class="meta" id="rhythmHrvMeta">等待连续信号。</div>
+          <div class="hint">基于 rPPG 推导的 PRV（脉率变异性）/HRV 估计，至少需要 60 秒连续信号；CPU 计算可能持续数分钟。仅供研究，不用于医疗判断。</div>
         </div>
-        <div class="hint">单次失脸不超过 8 秒可保留窗口；信号不足时暂停更新并标注旧值延迟。结果仅供研究，准确性尚未验证。</div>
-      </div>
 
-      <div class="card">
-        <h2>血压 / 血氧（视频估计）</h2>
-        <div class="bpm-grid">
-          <div class="bpm-cell pos">
-            <div class="name">血压（校准后）</div>
-            <div><span class="val pos" id="bpVal">--/--</span><span class="unit">mmHg</span></div>
+        <div class="vital-section">
+          <h3>呼吸率</h3>
+          <div class="respiration-grid">
+            <div class="bpm-cell pos"><div class="name">RhythmFormer + RRWaveNet</div>
+              <div><span class="val pos" id="rppgResp">--</span><span class="unit">次/分</span></div>
+              <div class="meta" id="rppgRespMeta">等待连续人脸信号。</div></div>
+            <div class="bpm-cell chrom"><div class="name">RhythmFormer + 视觉 TCN（实验）</div>
+              <div><span class="val pos" id="cameraResp">--</span><span class="unit">次/分</span></div>
+              <div class="meta" id="cameraRespMeta">等待连续人脸信号。</div></div>
+            <div class="bpm-cell pos"><div class="name">POS + AM</div>
+              <div><span class="val pos" id="posAmResp">--</span><span class="unit">次/分</span></div>
+              <div class="meta" id="posAmRespMeta">等待连续人脸信号。</div></div>
           </div>
-          <div class="bpm-cell chrom">
-            <div class="name">SpO₂（视频）</div>
-            <div><span class="val chrom" id="vSpo2Val">--</span><span class="unit">%</span></div>
-          </div>
+          <div class="hint">单次失脸不超过 8 秒可保留窗口；信号不足时暂停更新并标注旧值延迟。结果仅供研究，准确性尚未验证。</div>
         </div>
-        <div class="meta" id="vitalsMeta">开启摄像头后自动估计（需约 5 秒连续人脸）。</div>
-        <div class="row" style="margin-top:10px">
-          <label>袖带</label>
-          <input type="number" id="cuffSbp" placeholder="收缩压" style="width:80px" />
-          <span style="color:var(--muted)">/</span>
-          <input type="number" id="cuffDbp" placeholder="舒张压" style="width:80px" />
-          <span style="color:var(--muted)">mmHg</span>
-        </div>
-        <div class="row">
-          <button id="calibBp">用作校准</button>
-          <button id="refBp" class="secondary">记为参考值（评估）</button>
-          <button id="clearCalib" class="secondary">清除校准</button>
-        </div>
-        <div class="hint">使用“数据采集”中的受试者名，静坐并用袖带血压计校准。录制时保存逐窗估计与血氧仪参考值。模型仅供研究展示，不能用于医疗判断。</div>
-      </div>
 
-      <div class="card">
-        <h2>蓝牙心率带（Polar OH1）</h2>
-        <div class="row">
-          <button id="startBle">连接 OH1</button>
-          <button id="stopBle" class="secondary">断开</button>
-          <span id="blePill" class="pill off">未连接</span>
-        </div>
-        <div class="bpm-grid">
-          <div class="bpm-cell pos">
-            <div class="name">心率 (OH1)</div>
-            <div><span class="val pos" id="bleHr">--</span><span class="unit">BPM</span></div>
+        <div class="vital-split">
+          <div class="vital-section">
+            <h3>血压（视频估计）</h3>
+            <div class="bpm-cell pos"><div class="name">血压（校准后）</div>
+              <div><span class="val pos" id="bpVal">--/--</span><span class="unit">mmHg</span></div></div>
           </div>
-          <div class="bpm-cell chrom">
-            <div class="name">RR 间期</div>
-            <div><span class="val chrom" id="bleRr" style="font-size:22px">--</span><span class="unit">ms</span></div>
+          <div class="vital-section">
+            <h3>血氧（视频估计）</h3>
+            <div class="bpm-cell chrom"><div class="name">SpO₂（视频）</div>
+              <div><span class="val chrom" id="vSpo2Val">--</span><span class="unit">%</span></div></div>
           </div>
         </div>
-        <div class="meta" id="bleMeta">未连接。戴上臂带激活后连接（勿被手机 App 占用）。</div>
-      </div>
+        <div class="vitals-controls">
+          <div class="meta" id="vitalsMeta">开启摄像头后自动估计（需约 5 秒连续人脸）。</div>
+          <div class="row" style="margin-top:10px">
+            <label>袖带</label>
+            <input type="number" id="cuffSbp" placeholder="收缩压" aria-label="袖带收缩压" style="width:80px" />
+            <span style="color:var(--muted)">/</span>
+            <input type="number" id="cuffDbp" placeholder="舒张压" aria-label="袖带舒张压" style="width:80px" />
+            <span style="color:var(--muted)">mmHg</span>
+          </div>
+          <div class="row">
+            <button id="calibBp">用作校准</button>
+            <button id="refBp" class="secondary">记为参考值（评估）</button>
+            <button id="clearCalib" class="secondary">清除校准</button>
+          </div>
+          <div class="hint">使用“数据采集”中的受试者名，静坐并用袖带血压计校准。录制时保存逐窗估计与血氧仪参考值。模型仅供研究展示，不能用于医疗判断。</div>
+        </div>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <h2>三路心率对照</h2>
         <div class="meta" id="cmpMeta">连接任意参考设备后，与 rPPG 实时对照差值。</div>
-      </div>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <h2>数据采集</h2>
         <div class="row">
-          <label>受试者</label>
-          <input type="text" id="subject" value="subject01" />
-          <div class="checkbox-row">
-            <input type="checkbox" id="saveVideo" checked />
-            <label for="saveVideo">AVI视频</label>
-          </div>
-          <div class="checkbox-row">
-            <input type="checkbox" id="saveFrames" checked />
-            <label for="saveFrames">无损PNG帧</label>
-          </div>
+          <label for="subject">受试者</label><input type="text" id="subject" value="subject01" />
+          <div class="checkbox-row"><input type="checkbox" id="saveVideo" checked /><label for="saveVideo">AVI视频</label></div>
+          <div class="checkbox-row"><input type="checkbox" id="saveFrames" checked /><label for="saveFrames">无损PNG帧</label></div>
         </div>
+        <div class="row"><label for="environment">环境</label><input type="text" id="environment" placeholder="如 白天/日光灯/静止" style="flex:1" /></div>
+        <div class="row"><label for="notes">备注</label><input type="text" id="notes" placeholder="可选" style="flex:1" /></div>
         <div class="row">
-          <label>环境</label>
-          <input type="text" id="environment" placeholder="如 白天/日光灯/静止" style="flex:1" />
-        </div>
-        <div class="row">
-          <label>备注</label>
-          <input type="text" id="notes" placeholder="可选" style="flex:1" />
-        </div>
-        <div class="row">
-          <button id="startRec">开始录制</button>
-          <button id="stopRec" class="danger">停止录制</button>
+          <button id="startRec">开始录制</button><button id="stopRec" class="danger">停止录制</button>
           <span id="recPill" class="pill off">未录制</span>
         </div>
         <div class="meta" id="recMeta"></div>
@@ -253,25 +224,24 @@
           默认保存为 UBFC-rPPG 风格：data/recordings/受试者/环境/vid.avi + ground_truth.txt；可取消视频/帧序列，仅保存时间戳与生理信号。
           连接 CMS50E 时额外保存 ppg_raw.csv 与 ppg_30hz.csv；未连接接触式设备时真值回退为 rPPG 占位。
         </div>
-      </div>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <h2>已采集会话</h2>
         <div class="table-scroll" tabindex="0" role="region" aria-label="已采集会话">
-          <table>
-            <thead><tr><th>路径</th><th>受试者</th><th>环境</th><th>帧数</th><th>fps</th></tr></thead>
-            <tbody id="sessionRows"><tr><td colspan="5" style="color:var(--muted)">暂无</td></tr></tbody>
-          </table>
+          <table><thead><tr><th>路径</th><th>受试者</th><th>环境</th><th>帧数</th><th>fps</th></tr></thead>
+            <tbody id="sessionRows"><tr><td colspan="5" style="color:var(--muted)">暂无</td></tr></tbody></table>
         </div>
         <button id="refreshSessions" class="secondary" style="margin-top:10px">刷新列表</button>
-      </div>
+      </section>
     </div>
-  </div>
+  </main>
 
   <div id="toast" class="toast"></div>
   <script src="/static/bcg.js"></script>
   <script src="/static/vitals.js"></script>
   <script src="/static/respiration.js"></script>
+  <script src="/static/preview.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

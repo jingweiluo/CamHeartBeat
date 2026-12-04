@@ -60,7 +60,6 @@ async function stopCamera() {
 async function pushInfer() {
   await api("/api/infer", "POST", {
     enabled: $("inferToggle").checked,
-    method: $("methodSelect").value,
   });
 }
 
@@ -132,11 +131,15 @@ async function stopBle() {
 
 // ---- 状态轮询 ----
 function fmtBpm(v) { return v == null ? "--" : v.toFixed(1); }
+let lastStatusRequestAt = -Infinity;
 
 async function pollStatus() {
   const requestAt = performance.now();
   try {
     const st = await api("/api/status");
+    if (requestAt < lastStatusRequestAt) return;
+    lastStatusRequestAt = requestAt;
+    receivePreviewStatus(st, requestAt);
     receiveBcgStatus(st.bcg, requestAt);
     renderVitals(st.vitals);
     receiveRhythmformerStatus(st.rhythmformer, requestAt);
@@ -177,6 +180,8 @@ async function pollStatus() {
       const o = st.oximeter;
       if (o.error) {
         oxiPill.textContent = "错误"; oxiPill.className = "pill off";
+        $("spo2Val").textContent = "--";
+        $("prVal").textContent = "--";
         $("oxiMeta").textContent = o.error;
       } else if (o.finger && o.spo2 != null) {
         oxiPill.textContent = "测量中"; oxiPill.className = "pill on";
@@ -204,6 +209,8 @@ async function pollStatus() {
       const b = st.ble;
       if (b.error) {
         blePill.textContent = "错误"; blePill.className = "pill off";
+        $("bleHr").textContent = "--";
+        $("bleRr").textContent = "--";
         $("bleMeta").textContent = b.error;
       } else if (b.hr != null) {
         blePill.textContent = "测量中"; blePill.className = "pill on";
@@ -279,7 +286,7 @@ function drawSeries(canvas, values, color, mark) {
 
 async function pollWaveform() {
   try {
-    const method = $("methodSelect").value;
+    const method = "pos";
     const d = await api("/api/waveform?method=" + method);
     $("waveMethod").textContent = method.toUpperCase();
     drawSeries($("waveCanvas"), d.waveform, method === "pos" ? "#50dc8c" : "#5ad2fa");
@@ -316,7 +323,6 @@ $("startCam").onclick = startCamera;
 $("stopCam").onclick = stopCamera;
 $("resetSig").onclick = async () => { await api("/api/reset", "POST"); toast("信号已重置"); };
 $("inferToggle").onchange = pushInfer;
-$("methodSelect").onchange = pushInfer;
 $("startRec").onclick = startRecord;
 $("stopRec").onclick = stopRecord;
 $("startOxi").onclick = startOximeter;
@@ -328,6 +334,7 @@ $("refreshSessions").onclick = refreshSessions;
 initBcg();
 initVitals();
 initRespiration();
+initPreview();
 scanCameras();
 refreshSessions();
 setInterval(pollStatus, 250);

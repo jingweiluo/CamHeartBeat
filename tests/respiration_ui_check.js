@@ -124,6 +124,7 @@ async function checkMainPolling() {
   vm.createContext(appContext);
   vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), appContext);
   const appPath = process.argv[3] || path.join(path.dirname(process.argv[2]), "app.js");
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(appPath), "preview.js"), "utf8"), appContext);
   vm.runInContext(fs.readFileSync(appPath, "utf8"), appContext);
   await vm.runInContext("pollStatus()", appContext);
   assert.equal(element("rhythmHr").textContent, "71.8");

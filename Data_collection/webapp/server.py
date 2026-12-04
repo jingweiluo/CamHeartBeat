@@ -243,7 +243,7 @@ class Engine:
 
     def _encode_preview(self, frame):
         preview = cv2.flip(frame, 1)
-        h, w = preview.shape[:2]
+        _, w = preview.shape[:2]
         if self.processor is not None:
             face, roi_rects = self.processor.overlay_geometry()
             # 叠加时坐标要跟随镜像翻转
@@ -255,44 +255,7 @@ class Engine:
                 for x, y, rw, rh in roi_rects:
                     rx = w - x - rw
                     cv2.rectangle(preview, (rx, y), (rx + rw, y + rh), (90, 210, 250), 1)
-            snap = self.processor.snapshot()
-            res = snap["results"].get(self.display_method, {})
-            bpm = res.get("bpm")
-            label = "-- BPM" if bpm is None else f"{bpm:.1f} BPM"
-            cv2.putText(preview, f"{self.display_method.upper()}  {label}", (14, 30),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (80, 220, 140), 2)
-        ox = self.oximeter
-        if ox is not None:
-            oxi = ox.reading()
-            if oxi["spo2"] is not None:
-                txt = f"CMS50E  SpO2 {oxi['spo2']}%  PR {oxi['pr']}"
-                color = (230, 170, 60)
-            else:
-                txt = "CMS50E  no finger"
-                color = (120, 120, 120)
-            cv2.putText(preview, txt, (14, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
-        bl = self.ble
-        if bl is not None:
-            ble = bl.reading()
-            if ble["hr"] is not None:
-                txt = f"OH1  HR {ble['hr']}"
-                color = (250, 120, 120)
-            else:
-                txt = "OH1  --"
-                color = (120, 120, 120)
-            cv2.putText(preview, txt, (14, 88), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
-        vt = self.vitals
-        if vt is not None:
-            v = vt.snapshot()
-            if v["sbp"] is not None:
-                bp_txt = f"BP {v['sbp']:.0f}/{v['dbp']:.0f}"
-            elif v["model_sbp"] is not None:
-                bp_txt = f"BP {v['model_sbp']:.0f}/{v['model_dbp']:.0f}*"
-            else:
-                bp_txt = "BP --/--"
-            sp_txt = "--" if v["spo2"] is None else f"{v['spo2']:.1f}%"
-            cv2.putText(preview, f"{bp_txt}  SpO2 {sp_txt}", (14, h - 18),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 150, 255), 2)
+        # 数值由页面从同一状态快照显示，避免画面烧入的旧读数与页面不一致。
         if self.recorder is not None:
             cv2.circle(preview, (w - 24, 24), 9, (60, 60, 235), -1)
             cv2.putText(preview, "REC", (w - 74, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (60, 60, 235), 2)
