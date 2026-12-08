@@ -74,7 +74,7 @@ def test_pos_short_face_loss_preserves_reading_and_window():
     assert estimator.snapshot()["rate"] is not None
 
 
-def test_pos_five_point_eight_second_face_loss_keeps_old_result_but_blocks_estimates(monkeypatch):
+def test_pos_face_loss_over_five_seconds_clears_reading_and_requires_new_window(monkeypatch):
     from webapp import respiration
 
     calls = []
@@ -93,35 +93,35 @@ def test_pos_five_point_eight_second_face_loss_keeps_old_result_but_blocks_estim
     for i in range(1, 59):
         estimator.update(None, 32 + i / 10)
     missing = estimator.snapshot(now=37.8)
-    assert missing["status"] == "low_signal"
-    assert missing["rate"] == before
-    assert missing["age_seconds"] == 5.8
-    assert missing["seconds"] == 32.0
+    assert missing["status"] == "waiting_face"
+    assert missing["rate"] is None
+    assert missing["age_seconds"] is None
+    assert missing["seconds"] == 0
     for i in range(59, 81):
         t = 32 + i / 10
         estimator.update(_rgb(t), t)
     resumed = estimator.snapshot(now=40.0)
-    assert resumed["status"] == "low_signal"
-    assert resumed["rate"] == before
-    assert resumed["age_seconds"] == 8.0
-    assert resumed["seconds"] == 32.0
+    assert resumed["status"] == "collecting"
+    assert resumed["rate"] is None
+    assert resumed["age_seconds"] is None
+    assert resumed["seconds"] == 2.1
     assert len(calls) == 1
-    for i in range(1, 261):
+    for i in range(1, 300):
         t = 40 + i / 10
         estimator.update(_rgb(t), t)
     assert len(calls) > 1
-    assert estimator.snapshot(now=66.0)["status"] == "measuring"
-    assert estimator.snapshot(now=66.0)["age_seconds"] < 2.0
+    assert estimator.snapshot(now=69.9)["status"] == "measuring"
+    assert estimator.snapshot(now=69.9)["age_seconds"] < 0.2
 
 
-def test_pos_face_loss_over_eight_seconds_clears_window_and_result():
+def test_pos_face_loss_clears_window_and_result_just_after_five_seconds():
     estimator = RespirationEstimator()
     for i in range(30 * 32 + 1):
         estimator.update(_rgb(i / 30), i / 30)
     assert estimator.snapshot()["rate"] is not None
-    for i in range(1, 82):
+    for i in range(1, 52):
         estimator.update(None, 32 + i / 10)
-    result = estimator.snapshot(now=40.1)
+    result = estimator.snapshot(now=37.1)
     assert result["status"] == "waiting_face"
     assert result["rate"] is None
     assert result["seconds"] == 0
@@ -191,7 +191,7 @@ def test_frozen_camera_expires_reading_without_another_frame():
         t = i / 30
         estimator.update(_rgb(t), t)
     assert estimator.snapshot(now=32.3)["rate"] is not None
-    result = estimator.snapshot(now=40.1)
+    result = estimator.snapshot(now=37.01)
     assert result["rate"] is None
     assert result["status"] == "waiting_face"
 

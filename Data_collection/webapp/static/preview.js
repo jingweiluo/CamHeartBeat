@@ -30,7 +30,6 @@ function renderPreview(status = {}) {
   $("previewHr").textContent = previewNumber(hr.heart_rate, 1);
   $("previewHrAge").textContent = previewAge(hr, hr.heart_rate);
   $("previewResp").textContent = previewNumber(rr.rate, 1);
-  $("previewRespAge").textContent = previewAge(rr, rr.rate);
   // 未校准的原始模型输出不能混作校准后的血压。
   $("previewBp").textContent = `${previewNumber(vitals.sbp)}/${previewNumber(vitals.dbp)}`;
   $("previewVideoSpo2").textContent = previewNumber(vitals.spo2, 1);

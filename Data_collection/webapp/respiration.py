@@ -1,4 +1,4 @@
-"""Live camera respiration using the Respiratory-Rate branch's AM baseline."""
+"""Live camera respiration estimates from timestamped facial samples."""
 from bisect import bisect_left
 from collections import deque
 from pathlib import Path
@@ -17,6 +17,26 @@ if _ROOT not in sys.path:
 
 from respiration.baselines import modulation_rr  # noqa: E402
 from respiration.signals import resample_signal  # noqa: E402
+
+
+READING_HOLD_SECONDS = 5.0
+TIME_EPSILON = 1e-8
+
+
+def _reading_expired(times, now):
+    return bool(times and now is not None and now - times[-1] > READING_HOLD_SECONDS + TIME_EPSILON)
+
+
+def _same_face_region(previous, current):
+    if previous is None:
+        return False
+    ax, ay, aw, ah = previous
+    bx, by, bw, bh = current
+    width = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+    height = max(0, min(ay + ah, by + bh) - max(ay, by))
+    intersection = width * height
+    union = aw * ah + bw * bh - intersection
+    return intersection > 0 and intersection >= 0.5 * union
 
 
 def _significant_missing(duration, frame_interval):
@@ -65,7 +85,6 @@ class RespirationEstimator:
     interval_seconds = 5.0
     target_fs = 30.0
     max_gap_seconds = 8.0
-    stale_seconds = 8.0
     frame_notice_seconds = 0.5
     frozen_seconds = 2.0
     camera_gap_seconds = 0.15
@@ -133,7 +152,9 @@ class RespirationEstimator:
                 self._clear("low_signal")
                 return
             gap = timestamp - self._last_frame_time if self._last_frame_time is not None else 0.0
-            if self._last_frame_time is not None and gap <= 0:
+            if mean_rgb is not None and _reading_expired(self._times, timestamp):
+                self._clear("waiting_face")
+            elif self._last_frame_time is not None and gap <= 0:
                 self._clear("collecting")
             elif self._last_frame_time is not None and gap > self.max_gap_seconds:
                 self._clear("low_fps")
@@ -164,7 +185,7 @@ class RespirationEstimator:
             if self._status == "low_fps" and recent_duration < 1.0 - 1e-8:
                 return
             if mean_rgb is None:
-                if self._times and timestamp - self._times[-1] <= self.max_gap_seconds + 1e-8:
+                if self._times and not _reading_expired(self._times, timestamp):
                     self._face_missing = True
                     self._reject_missing(timestamp, self._times[-1])
                     return
@@ -177,11 +198,6 @@ class RespirationEstimator:
             if rgb.shape != (3,) or not np.isfinite(rgb).all():
                 self._clear("low_signal")
                 return
-            if self._times and timestamp - self._times[-1] > self.max_gap_seconds + 1e-8:
-                self._clear("waiting_face")
-                self._last_frame_time = float(timestamp)
-                self._fps_times.append(float(timestamp))
-                self._fps_history_times.append(float(timestamp))
             if self._previous_rgb is not None and np.array_equal(rgb, self._previous_rgb):
                 if self._frozen:
                     return
@@ -233,8 +249,7 @@ class RespirationEstimator:
 
     def snapshot(self, now=None):
         with self._lock:
-            if now is not None and self._times and (now - self._times[-1] > self.stale_seconds or
-                                                    now - self._last_frame_time > self.stale_seconds):
+            if _reading_expired(self._times, now):
                 self._clear("waiting_face")
             elif self._times:
                 timestamp = self._last_frame_time if now is None else now
@@ -265,7 +280,8 @@ def _load_visual_predictor():
     import torch
     from respiration.inference import (RRHead, extract_representations, OFFICIAL_FRONTEND_SHA256,
                                        resolve_frontend_context, resolve_frontend_signature)
-    from respiration.inference_paths import DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_VISUAL
+    from respiration.inference_paths import (DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_RPPG_SHA256,
+                                            DEFAULT_VISUAL, DEFAULT_VISUAL_SHA256)
     from respiration.experiment import sha256
     from respiration.models import RhythmFormerExtractor
 
@@ -274,8 +290,8 @@ def _load_visual_predictor():
     heads = {}
     errors = {}
     specifications = (
-        ("visual", DEFAULT_VISUAL, "visual_short", "484d98c4a4f7b583e6af4ac3cd0d4a9bababa9ef16e709fc9b9f7368e403c12d"),
-        ("rppg", DEFAULT_RPPG, "rppg", "a8cb51b8728637fd942a7d3fcc388105804e373b3542431cc5dbb95799bc89cd"),
+        ("visual", DEFAULT_VISUAL, "visual_long", DEFAULT_VISUAL_SHA256),
+        ("rppg", DEFAULT_RPPG, "rppg", DEFAULT_RPPG_SHA256),
     )
     for name, path, kind, digest in specifications:
         try:
@@ -318,7 +334,6 @@ class VisualRespirationEstimator:
     target_fs = 30.0
     interval_seconds = 5.0
     max_gap_seconds = 8.0
-    stale_seconds = 8.0
     frame_notice_seconds = 0.5
     frozen_seconds = 2.0
     camera_gap_seconds = 0.15
@@ -340,6 +355,7 @@ class VisualRespirationEstimator:
     def _clear(self, status):
         self._generation += 1
         self._times = deque()
+        self._valid_times = deque()
         self._frames = deque()
         self._fps_times = deque()
         self._fps_history_times = deque()
@@ -355,6 +371,7 @@ class VisualRespirationEstimator:
         self._last_change_time = None
         self._frozen = False
         self._box = None
+        self._last_face = None
         self._last_submitted = None
         self._sample_time = None
         self._compute_seconds = None
@@ -379,6 +396,9 @@ class VisualRespirationEstimator:
 
     def _reject_missing(self, timestamp, open_start=None):
         cutoff = timestamp - self.window_seconds
+        window_start = self._window_start()
+        if window_start is not None:
+            cutoff = min(cutoff, window_start)
         intervals = [(start, end, interval) for start, end, interval in self._missing_intervals
                      if end > cutoff and start < timestamp]
         missing = sum(max(0.0, min(end, timestamp) - max(start, cutoff))
@@ -410,8 +430,8 @@ class VisualRespirationEstimator:
                 self._active_generation = None
                 if generation != self._generation:
                     return
-                self._snapshot_locked(self._clock(), False)
-                if generation != self._generation:
+                state = self._snapshot_locked(self._clock(), False)
+                if generation != self._generation or state["status"] in ("face_missing", "waiting_frame"):
                     return
                 results = result if "visual" in result or "rppg" in result else {"visual": result}
                 for name in ("visual", "rppg"):
@@ -434,9 +454,10 @@ class VisualRespirationEstimator:
             with self._lock:
                 self._busy = False
                 self._active_generation = None
-                if generation == self._generation:
-                    self._snapshot_locked(self._clock(), False)
-                if generation == self._generation:
+                if generation != self._generation:
+                    return
+                state = self._snapshot_locked(self._clock(), False)
+                if generation == self._generation and state["status"] not in ("face_missing", "waiting_frame"):
                     self._clear("error")
                     self._error = str(exc)
                     self._rppg_error = str(exc)
@@ -453,7 +474,7 @@ class VisualRespirationEstimator:
                 self._clear("low_signal")
                 return
             if frame is None:
-                if not self._times or timestamp - self._times[-1] > self.max_gap_seconds:
+                if not self._times or _reading_expired(self._times, timestamp):
                     self._clear("waiting_face")
                 else:
                     self._last_observation_time = float(timestamp)
@@ -461,7 +482,9 @@ class VisualRespirationEstimator:
                     self._reject_missing(timestamp, open_start=open_start)
                 return
             frame_gap = timestamp - self._last_frame_time if self._last_frame_time is not None else 0.0
-            if self._last_frame_time is not None and (frame_gap <= 0 or frame_gap > self.max_gap_seconds):
+            if face is not None and _reading_expired(self._times, timestamp):
+                self._clear("waiting_face")
+            elif self._last_frame_time is not None and (frame_gap <= 0 or frame_gap > self.max_gap_seconds):
                 self._clear("low_fps")
             self._last_frame_time = float(timestamp)
             self._last_observation_time = float(timestamp)
@@ -493,7 +516,7 @@ class VisualRespirationEstimator:
             if self._status == "low_fps" and recent_duration < 1.0 - 1e-8:
                 return
             if face is None:
-                if self._times and timestamp - self._times[-1] <= self.max_gap_seconds + 1e-8:
+                if self._times and not _reading_expired(self._times, timestamp):
                     self._face_missing = True
                     self._reject_missing(timestamp, open_start=self._times[-1])
                     return
@@ -502,21 +525,22 @@ class VisualRespirationEstimator:
                 self._fps_times.append(float(timestamp))
                 self._fps_history_times.append(float(timestamp))
                 return
-            if self._times and timestamp - self._times[-1] > self.max_gap_seconds + 1e-8:
-                self._clear("waiting_face")
-                self._last_frame_time = float(timestamp)
-                self._fps_times.append(float(timestamp))
-                self._fps_history_times.append(float(timestamp))
             resumed_face = self._face_missing
+            camera_interrupted = (frame_gap > self.camera_gap_seconds + TIME_EPSILON
+                                  or _significant_missing(frame_gap, self._frame_interval))
             self._face_missing = False
             x, y, w, h = face
             if self._box is not None:
                 left, top, right, bottom = self._box
                 if x < left or y < top or x + w > right or y + h > bottom:
-                    self._clear("collecting")
-                    self._last_frame_time = float(timestamp)
-                    self._fps_times.append(float(timestamp))
-                    self._fps_history_times.append(float(timestamp))
+                    if (resumed_face or camera_interrupted) and _same_face_region(self._last_face, face):
+                        self._box = None
+                    else:
+                        self._clear("collecting")
+                        self._last_frame_time = float(timestamp)
+                        self._last_observation_time = float(timestamp)
+                        self._fps_times.append(float(timestamp))
+                        self._fps_history_times.append(float(timestamp))
             if self._box is None:
                 height, width = frame.shape[:2]
                 self._box = (max(0, int(np.floor(x + w / 2 - w * .75))),
@@ -546,22 +570,30 @@ class VisualRespirationEstimator:
                 self._previous_frame = rgb
                 self._last_change_time = float(timestamp)
                 self._frozen = False
-            if self._times and resumed_face:
-                self._missing_intervals.append((self._times[-1], float(timestamp), self._frame_interval))
-            elif self._times and (frame_gap > self.camera_gap_seconds + 1e-8 or
-                                  _significant_missing(frame_gap, self._frame_interval)):
-                self._missing_intervals.append((float(timestamp - frame_gap), float(timestamp), self._frame_interval))
+            valid_time = 0.0
+            if self._times:
+                step = timestamp - self._times[-1]
+                if resumed_face or camera_interrupted:
+                    self._missing_intervals.append((self._times[-1], float(timestamp), self._frame_interval))
+                    # Join the endpoints one output sample apart on the valid-only timeline.
+                    step = min(step, 1.0 / self.target_fs)
+                valid_time = self._valid_times[-1] + step
             self._times.append(float(timestamp))
+            self._valid_times.append(valid_time)
             self._frames.append(rgb)
+            self._last_face = tuple(face)
+            self._last_observation_time = float(timestamp)
             while self._times and timestamp - self._times[0] > self.window_seconds + self.max_gap_seconds:
                 self._times.popleft()
+                self._valid_times.popleft()
                 self._frames.popleft()
-            while self._missing_intervals and self._missing_intervals[0][1] <= timestamp - self.window_seconds:
+            while self._missing_intervals and self._missing_intervals[0][1] <= min(
+                    timestamp - self.window_seconds, self._times[0]):
                 self._missing_intervals.popleft()
-            if timestamp - self._times[0] < self.window_seconds - 1e-8:
+            if valid_time - self._valid_times[0] < self.window_seconds - TIME_EPSILON:
+                self._reject_missing(timestamp)
                 self._status = "collecting"
                 return
-            times = np.asarray(self._times)
             if self._reject_missing(timestamp):
                 return
             if self._busy:
@@ -570,7 +602,8 @@ class VisualRespirationEstimator:
                 return
             if self._last_submitted is not None and timestamp - self._last_submitted < self.interval_seconds:
                 return
-            target = timestamp - np.arange(int(self.window_seconds * self.target_fs) - 1, -1, -1) / self.target_fs
+            times = np.asarray(self._valid_times)
+            target = valid_time - np.arange(int(self.window_seconds * self.target_fs) - 1, -1, -1) / self.target_fs
             right_idx = np.clip(np.searchsorted(times, target), 1, len(times) - 1)
             indices = np.where(target - times[right_idx - 1] <= times[right_idx] - target, right_idx - 1, right_idx)
             frames = list(self._frames)
@@ -592,19 +625,19 @@ class VisualRespirationEstimator:
             worker.start()
 
     def _snapshot_locked(self, now, rppg):
-        if now is not None and self._times and (now - self._times[-1] > self.stale_seconds or
-                                                now - self._last_frame_time > self.stale_seconds):
+        timestamp = now
+        if self._last_observation_time is not None:
+            timestamp = self._last_observation_time if now is None else max(now, self._last_observation_time)
+        if _reading_expired(self._times, timestamp):
             self._clear("waiting_face")
         elif self._times:
-            timestamp = ((self._last_observation_time if self._last_observation_time is not None else self._last_frame_time)
-                         if now is None else now)
             if self._face_missing:
                 self._reject_missing(timestamp, open_start=self._times[-1])
             elif timestamp - self._last_frame_time > self.camera_gap_seconds + 1e-8:
                 self._reject_missing(timestamp, open_start=self._last_frame_time)
             else:
                 self._reject_missing(timestamp)
-        seconds = min(self.window_seconds, self._times[-1] - self._times[0]) if self._times else 0.0
+        seconds = min(self.window_seconds, self._valid_times[-1] - self._valid_times[0]) if self._times else 0.0
         fps = (len(self._times) - 1) / (self._times[-1] - self._times[0]) if len(self._times) > 1 else 0.0
         age = max(0.0, now - self._sample_time) if now is not None and self._sample_time is not None else None
         status = self._status
@@ -613,7 +646,7 @@ class VisualRespirationEstimator:
             status = self._rppg_status
         if self._quality_blocked:
             status = "low_signal"
-        elif self._times and now is not None and now - self._last_frame_time > self.frame_notice_seconds:
+        elif self._times and timestamp - self._last_frame_time > self.frame_notice_seconds:
             status = "waiting_frame"
         elif self._times and self._face_missing:
             status = "face_missing"
@@ -625,6 +658,12 @@ class VisualRespirationEstimator:
                 "compute_seconds": self._compute_seconds,
                 "missing_seconds": round(self._missing_seconds, 2),
                 "periodic_missing": self._periodic_missing_flag}
+
+    def _window_start(self):
+        if not self._valid_times or self._valid_times[-1] - self._valid_times[0] < self.window_seconds - TIME_EPSILON:
+            return None
+        start = bisect_left(self._valid_times, self._valid_times[-1] - self.window_seconds)
+        return self._times[start]
 
     def snapshot(self, now=None):
         with self._lock:

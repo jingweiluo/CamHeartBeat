@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 
 const elements = {};
@@ -13,45 +14,40 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), context);
-context.renderRespiration({ rate: 15.2, method: "POS+AM", status: "measuring", seconds: 32 });
-assert.equal(elements.cameraResp.textContent, "15.2");
-context.renderRespiration({ rate: null, method: "POS+AM", status: "waiting_face", seconds: 0 });
-assert.equal(elements.cameraResp.textContent, "--");
-assert.match(elements.cameraRespMeta.textContent, /人脸/);
-context.renderRespiration({ rate: 15.2, status: "face_missing", age_seconds: 1.5 });
-assert.equal(elements.cameraResp.textContent, "15.2");
-assert.match(elements.cameraRespMeta.textContent, /暂时.*人脸/);
-assert.match(elements.cameraRespMeta.textContent, /1\.5 秒/);
-context.renderRespiration({ rate: 15.2, status: "waiting_frame", age_seconds: 0.7 });
-assert.equal(elements.cameraResp.textContent, "15.2");
-assert.match(elements.cameraRespMeta.textContent, /画面/);
-assert.match(elements.cameraRespMeta.textContent, /0\.7 秒/);
-context.renderRespiration(null);
-assert.equal(elements.cameraResp.textContent, "--");
+const template = fs.readFileSync(path.join(path.dirname(process.argv[2]), "../templates/index.html"), "utf8");
+for (const [render, id, rate] of [
+  [context.renderRespiration, "cameraResp", 15.2],
+  [context.renderRppgRespiration, "rppgResp", 12.4],
+  [context.renderPosRespiration, "posAmResp", 18.8],
+]) {
+  render(null);
+  assert.equal(elements[id].textContent, "--", id);
+  for (const status of ["measuring", "face_missing", "waiting_frame", "processing", "waiting_worker", "low_signal"]) {
+    render({ rate, status, age_seconds: 5, seconds: 19, busy: true });
+    assert.equal(elements[id].textContent, rate.toFixed(1), `${id} ${status}`);
+  }
+  for (const status of ["waiting_face", "collecting", "error"]) {
+    render({ rate: null, status, seconds: 7, error: "测试错误" });
+    assert.equal(elements[id].textContent, "--", `${id} ${status}`);
+  }
+  assert.equal(elements[`${id}Meta`], undefined);
+  assert.match(template, new RegExp(`id="${id}">--</span><span class="unit">次/分`));
+  assert.ok(!template.includes(`id="${id}Meta"`));
+}
+assert.doesNotMatch(template, /单次失脸|标注旧值延迟/);
 context.initRespiration();
 context.receiveRespirationStatus({ rate: 15.2, status: "measuring", seconds: 32 }, now);
 assert.equal(elements.cameraResp.textContent, "15.2");
 now += 4000;
 watchdog();
 assert.equal(elements.cameraResp.textContent, "--");
-assert.match(elements.cameraRespMeta.textContent, /平台/);
 context.receiveRespirationStatus({ rate: 15.2, status: "measuring", seconds: 32 }, now - 4000);
 assert.equal(elements.cameraResp.textContent, "--");
 context.receiveRespirationStatus({ rate: null, status: "waiting_face", seconds: 0 }, now);
 context.receiveRespirationStatus({ rate: 15.2, status: "measuring", seconds: 32 }, now - 1000);
 assert.equal(elements.cameraResp.textContent, "--");
 
-assert.equal(typeof context.renderRppgRespiration, "function", "RRWaveNet route must render independently");
-assert.equal(typeof context.renderPosRespiration, "function", "POS + AM route must render independently");
 assert.equal(typeof context.renderRhythmformer, "function", "RhythmFormer heart/PRV route must render independently");
-context.renderRppgRespiration({ rate: 12.4, status: "measuring", age_seconds: 2.5, busy: true });
-assert.equal(elements.rppgResp.textContent, "12.4");
-assert.match(elements.rppgRespMeta.textContent, /2\.5 秒/);
-assert.match(elements.rppgRespMeta.textContent, /计算/);
-context.renderPosRespiration({ rate: 18.8, status: "waiting_frame", age_seconds: 0.7 });
-assert.equal(elements.posAmResp.textContent, "18.8");
-assert.match(elements.posAmRespMeta.textContent, /画面/);
-assert.match(elements.posAmRespMeta.textContent, /0\.7 秒/);
 sdnnAbsent = true;
 assert.doesNotThrow(() => context.renderRhythmformer({ heart_rate: 72.5, status: "measuring", age_seconds: 1.2,
   sdnn_ms: null, rmssd_ms: null, hrv_status: "collecting", hrv_seconds: 32 }),
@@ -79,7 +75,6 @@ assert.equal(elements.rppgResp.textContent, "--");
 assert.equal(elements.posAmResp.textContent, "--");
 assert.equal(elements.rhythmHr.textContent, "--");
 assert.equal(elements.rhythmRmssd.textContent, "--");
-assert.match(elements.rppgRespMeta.textContent, /平台/);
 assert.match(elements.rhythmHrMeta.textContent, /平台/);
 context.receiveRppgRespirationStatus({ rate: 12.4, status: "measuring" }, now - 4000);
 context.receivePosRespirationStatus({ rate: 18.8, status: "measuring" }, now - 4000);
@@ -88,9 +83,6 @@ assert.equal(elements.rppgResp.textContent, "--", "late response must not restor
 assert.equal(elements.posAmResp.textContent, "--", "late response must not restore POS rate");
 assert.equal(elements.rhythmHr.textContent, "--", "late response must not restore heart rate");
 assert.equal(elements.rhythmRmssd.textContent, "--", "late response must not restore RMSSD");
-context.renderRppgRespiration({ rate: 12.4, status: "low_signal", age_seconds: 3.5 });
-assert.match(elements.rppgRespMeta.textContent, /信号不足/);
-assert.match(elements.rppgRespMeta.textContent, /3\.5 秒/, "retained readings must show their age");
 context.renderRhythmformer({ heart_rate: 72.5, status: "measuring", age_seconds: 1,
   sdnn_ms: 36.2, rmssd_ms: 22.4, hrv_status: "low_quality", hrv_age_seconds: 5.3 });
 assert.match(elements.rhythmHrvMeta.textContent, /质量/);
@@ -99,7 +91,6 @@ context.renderRhythmformer({ heart_rate: 72.5, status: "measuring", age_seconds:
 assert.match(elements.rhythmHrvMeta.textContent, /等待/, "missing HRV must not look measured");
 
 async function checkMainPolling() {
-  const path = require("node:path");
   const ui = {};
   const element = (id) => id === "rhythmSdnn" ? null : (ui[id] ||= {
     textContent: "", className: "", value: "", style: {}, checked: true,

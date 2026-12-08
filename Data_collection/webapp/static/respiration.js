@@ -57,19 +57,13 @@ function liveStatusMessage(data, value, label) {
 }
 
 function renderRespiration(respiration) {
-  const r = respiration || { rate: null, status: "waiting_face" };
-  $("cameraResp").textContent = liveValue(r.rate);
-  $("cameraRespMeta").textContent = liveStatusMessage(r, r.rate, "视觉 TCN 呼吸率");
+  $("cameraResp").textContent = liveValue(respiration?.rate);
 }
 function renderRppgRespiration(respiration) {
-  const r = respiration || { rate: null, status: "waiting_face" };
-  $("rppgResp").textContent = liveValue(r.rate);
-  $("rppgRespMeta").textContent = liveStatusMessage(r, r.rate, "RRWaveNet 呼吸率");
+  $("rppgResp").textContent = liveValue(respiration?.rate);
 }
 function renderPosRespiration(respiration) {
-  const r = respiration || { rate: null, status: "waiting_face" };
-  $("posAmResp").textContent = liveValue(r.rate);
-  $("posAmRespMeta").textContent = liveStatusMessage(r, r.rate, "POS + AM 呼吸率");
+  $("posAmResp").textContent = liveValue(respiration?.rate);
 }
 
 function renderRhythmformer(rhythm) {

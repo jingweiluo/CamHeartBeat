@@ -236,7 +236,7 @@ def test_four_second_face_loss_preserves_reading_and_window():
     assert estimator.snapshot()["seconds"] == 32.0
 
 
-def test_neural_five_point_eight_second_face_loss_keeps_old_results_and_discards_inflight():
+def test_neural_face_loss_over_five_seconds_expires_both_results_and_discards_inflight():
     started, release = threading.Event(), threading.Event()
     calls = []
 
@@ -261,10 +261,10 @@ def test_neural_five_point_eight_second_face_loss_keeps_old_results_and_discards
         for i in range(1, 59):
             estimator.update(np.full((24, 24, 3), 255, dtype=np.uint8), None, 37 + i / 10)
         visual, rppg = estimator.snapshot_both(now=42.8)
-        assert visual["status"] == rppg["status"] == "low_signal"
-        assert visual["rate"] == 16.0 and rppg["rate"] == 21.0
-        assert visual["age_seconds"] == rppg["age_seconds"] == 10.8
-        assert visual["seconds"] == rppg["seconds"] == 32.0
+        assert visual["status"] == rppg["status"] == "waiting_face"
+        assert visual["rate"] is None and rppg["rate"] is None
+        assert visual["age_seconds"] is None and rppg["age_seconds"] is None
+        assert visual["seconds"] == rppg["seconds"] == 0
         estimator.update(np.full((24, 24, 3), (12, 20, 30), dtype=np.uint8), (4, 4, 12, 12), 42.9)
     finally:
         release.set()
@@ -273,16 +273,15 @@ def test_neural_five_point_eight_second_face_loss_keeps_old_results_and_discards
         frame = np.full((24, 24, 3), (10 + i % 2, 20, 30), dtype=np.uint8)
         estimator.update(frame, (4, 4, 12, 12), 42.9 + i / 10)
     visual, rppg = estimator.snapshot_both(now=45.0)
-    assert visual["status"] == rppg["status"] == "low_signal"
-    assert visual["rate"] == 16.0 and rppg["rate"] == 21.0
-    assert visual["age_seconds"] == rppg["age_seconds"] == 13.0
-    assert visual["seconds"] == rppg["seconds"] == 32.0
+    assert visual["status"] == rppg["status"] == "collecting"
+    assert visual["rate"] is None and rppg["rate"] is None
+    assert visual["seconds"] == rppg["seconds"] == 2.1
     assert len(calls) == 2
-    for i in range(1, 261):
+    for i in range(1, 300):
         frame = np.full((24, 24, 3), (10 + i % 2, 20, 30), dtype=np.uint8)
         estimator.update(frame, (4, 4, 12, 12), 45 + i / 10)
     assert wait_until(lambda: len(calls) > 2 and not estimator.snapshot()["busy"])
-    visual, rppg = estimator.snapshot_both(now=71.0)
+    visual, rppg = estimator.snapshot_both(now=74.9)
     assert visual["status"] == rppg["status"] == "measuring"
     assert visual["rate"] == 16.0 and rppg["rate"] == 21.0
     assert visual["age_seconds"] == rppg["age_seconds"] < 2.0
@@ -315,9 +314,9 @@ def test_unpolled_camera_outage_discards_expired_background_result():
     release.set()
     assert wait_until(lambda: not estimator.snapshot()["busy"])
     visual, rppg = estimator.snapshot_both(now=43.0)
-    assert visual["status"] == rppg["status"] == "low_signal"
-    assert visual["rate"] == 16.0 and rppg["rate"] == 21.0
-    assert visual["age_seconds"] == rppg["age_seconds"] == 11.0
+    assert visual["status"] == rppg["status"] == "waiting_face"
+    assert visual["rate"] is None and rppg["rate"] is None
+    assert visual["age_seconds"] is None and rppg["age_seconds"] is None
 
 
 def test_unpolled_camera_outage_discards_expired_background_error():
@@ -346,19 +345,19 @@ def test_unpolled_camera_outage_discards_expired_background_error():
     release.set()
     assert wait_until(lambda: not estimator.snapshot()["busy"])
     visual, rppg = estimator.snapshot_both(now=43.0)
-    assert visual["status"] == rppg["status"] == "low_signal"
-    assert visual["rate"] == 16.0 and rppg["rate"] == 21.0
+    assert visual["status"] == rppg["status"] == "waiting_face"
+    assert visual["rate"] is None and rppg["rate"] is None
     assert visual["error"] is None and rppg["error"] is None
 
 
-def test_neural_face_loss_over_eight_seconds_clears_window_and_results():
+def test_neural_face_loss_clears_both_results_just_after_five_seconds():
     estimator = make_estimator(lambda _video: {
         "visual": {"rr_bpm": 16.0, "valid": True}, "rppg": {"rr_bpm": 21.0, "valid": True}})
     feed_window(estimator)
     assert wait_until(lambda: not estimator.snapshot()["busy"])
-    for i in range(1, 82):
+    for i in range(1, 52):
         estimator.update(np.full((24, 24, 3), 255, dtype=np.uint8), None, 32 + i / 10)
-    visual, rppg = estimator.snapshot_both(now=40.1)
+    visual, rppg = estimator.snapshot_both(now=37.1)
     assert visual["status"] == rppg["status"] == "waiting_face"
     assert visual["rate"] is None and rppg["rate"] is None
     assert visual["seconds"] == rppg["seconds"] == 0
@@ -539,18 +538,19 @@ def test_transient_errors_in_both_heads_retry_on_the_next_window():
 def test_shared_predictor_uses_one_frontend_for_both_heads(monkeypatch):
     import torch
     from respiration import experiment, inference, models
-    from respiration.inference_paths import DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_VISUAL
+    from respiration.inference_paths import (DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_RPPG_SHA256,
+                                            DEFAULT_VISUAL, DEFAULT_VISUAL_SHA256)
 
     hashes = {DEFAULT_FRONTEND: inference.OFFICIAL_FRONTEND_SHA256,
-              DEFAULT_RPPG: "a8cb51b8728637fd942a7d3fcc388105804e373b3542431cc5dbb95799bc89cd",
-              DEFAULT_VISUAL: "484d98c4a4f7b583e6af4ac3cd0d4a9bababa9ef16e709fc9b9f7368e403c12d"}
+              DEFAULT_RPPG: DEFAULT_RPPG_SHA256,
+              DEFAULT_VISUAL: DEFAULT_VISUAL_SHA256}
     calls = []
     wave = np.arange(960, dtype=np.float32)
     features = np.ones((960, 64), dtype=np.float32)
 
     class Head:
         def __init__(self, path, _device):
-            self.kind = "rppg" if path == DEFAULT_RPPG else "visual_short"
+            self.kind = "rppg" if path == DEFAULT_RPPG else "visual_long"
             self.device = torch.device("cpu")
             self.config = {}
 
@@ -571,7 +571,7 @@ def test_shared_predictor_uses_one_frontend_for_both_heads(monkeypatch):
     assert result["visual"]["rr_bpm"] == 16.0
     assert result["rppg"]["rr_bpm"] == 21.0
     assert calls == [("frontend", ((960, 1), 640, 320)),
-                     ("visual_short", (960, 64)), ("rppg", (960,))]
+                     ("visual_long", (960, 64)), ("rppg", (960,))]
 
     def failing_rppg(self, values):
         if self.kind == "rppg":
@@ -584,12 +584,17 @@ def test_shared_predictor_uses_one_frontend_for_both_heads(monkeypatch):
     assert result["rppg"]["error"] == "RRWaveNet failed"
 
 
-def test_short_face_loss_during_initial_window_keeps_the_original_start_time():
+def test_short_face_loss_during_initial_window_waits_only_for_remaining_valid_time():
     estimator = make_estimator(lambda _video: {"rr_bpm": 15.2, "valid": True})
     for i in range(321):
         frame = np.full((24, 24, 3), (10 + i % 2, 20, 30), dtype=np.uint8)
         face = None if 151 <= i <= 165 else (4, 4, 12, 12)
         estimator.update(frame, face, i / 10)
+    assert estimator.snapshot()["rate"] is None
+    assert not estimator.snapshot()["busy"]
+    for i in range(321, 337):
+        frame = np.full((24, 24, 3), (10 + i % 2, 20, 30), dtype=np.uint8)
+        estimator.update(frame, (4, 4, 12, 12), i / 10)
     assert wait_until(lambda: estimator.snapshot()["rate"] == 15.2)
     assert estimator.snapshot()["seconds"] == 32.0
 
@@ -607,7 +612,7 @@ def test_face_return_at_two_second_boundary_keeps_the_reading():
     assert resumed["seconds"] == 32.0
 
 
-def test_inflight_result_keeps_the_face_missing_status():
+def test_first_inflight_result_does_not_publish_during_short_face_loss():
     started, release = threading.Event(), threading.Event()
 
     def predict(_video):
@@ -624,8 +629,8 @@ def test_inflight_result_keeps_the_face_missing_status():
     assert wait_until(lambda: not estimator.snapshot()["busy"])
     result = estimator.snapshot(now=32.9)
     assert result["status"] == "face_missing"
-    assert result["rate"] == 22.0
-    assert result["age_seconds"] == 0.9
+    assert result["rate"] is None
+    assert result["age_seconds"] is None
 
 
 def test_stalled_camera_retains_then_expires_reading():

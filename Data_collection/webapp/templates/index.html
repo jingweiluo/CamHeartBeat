@@ -28,7 +28,7 @@
             <div class="video-line prediction-line">
               <strong>预测</strong>
               <span>RhythmFormer <b id="previewHr">--</b> BPM <small id="previewHrAge"></small></span>
-              <span>呼吸 <b id="previewResp">--</b> 次/分 <small id="previewRespAge"></small></span>
+              <span>呼吸 <b id="previewResp">--</b> 次/分</span>
               <span>血压 <b id="previewBp">--/--</b> mmHg</span>
               <span>血氧 <b id="previewVideoSpo2">--</b> %</span>
             </div>
@@ -159,16 +159,12 @@
           <h3>呼吸率</h3>
           <div class="respiration-grid">
             <div class="bpm-cell pos"><div class="name">RhythmFormer + RRWaveNet</div>
-              <div><span class="val pos" id="rppgResp">--</span><span class="unit">次/分</span></div>
-              <div class="meta" id="rppgRespMeta">等待连续人脸信号。</div></div>
-            <div class="bpm-cell chrom"><div class="name">RhythmFormer + 视觉 TCN（实验）</div>
-              <div><span class="val pos" id="cameraResp">--</span><span class="unit">次/分</span></div>
-              <div class="meta" id="cameraRespMeta">等待连续人脸信号。</div></div>
+              <div><span class="val pos" id="rppgResp">--</span><span class="unit">次/分</span></div></div>
+            <div class="bpm-cell chrom"><div class="name">RhythmFormer + 视觉 TCN</div>
+              <div><span class="val pos" id="cameraResp">--</span><span class="unit">次/分</span></div></div>
             <div class="bpm-cell pos"><div class="name">POS + AM</div>
-              <div><span class="val pos" id="posAmResp">--</span><span class="unit">次/分</span></div>
-              <div class="meta" id="posAmRespMeta">等待连续人脸信号。</div></div>
+              <div><span class="val pos" id="posAmResp">--</span><span class="unit">次/分</span></div></div>
           </div>
-          <div class="hint">单次失脸不超过 8 秒可保留窗口；信号不足时暂停更新并标注旧值延迟。结果仅供研究，准确性尚未验证。</div>
         </div>
 
         <div class="vital-split">

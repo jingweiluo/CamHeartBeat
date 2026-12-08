@@ -78,11 +78,16 @@ def test_shared_extraction_keeps_scalar_wave_out_of_visual_features():
 
 def test_video_cli_uses_local_checkpoints_and_laptop_safe_default():
     from respiration.__main__ import parser
+    from respiration.inference_paths import DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_VISUAL
+
     args=parser().parse_args(['infer-video','--video','v.mp4','--output','out','--assume-uniform-time'])
     assert args.device=='cpu' and args.route=='both'
-    root=Path(__file__).resolve().parents[1]
-    assert Path(args.rppg_checkpoint).is_relative_to(root)
-    assert Path(args.visual_checkpoint).is_relative_to(root)
+    assert Path(args.frontend) == DEFAULT_FRONTEND
+    assert Path(args.rppg_checkpoint) == DEFAULT_RPPG
+    assert Path(args.visual_checkpoint) == DEFAULT_VISUAL
+    assert all(path.is_file() for path in (DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_VISUAL))
+    args=parser().parse_args(['infer-rppg','--input','rppg.npy','--fs','30','--output','out'])
+    assert Path(args.checkpoint) == DEFAULT_RPPG
 
 
 def test_frontend_context_requires_training_provenance_or_explicit_settings():

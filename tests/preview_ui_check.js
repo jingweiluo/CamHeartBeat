@@ -37,8 +37,18 @@ assert.equal(text("previewBp"), "120/80");
 assert.equal(text("previewVideoSpo2"), "97.4");
 assert.match(text("previewHrAge"), /9\.3/);
 assert.match(text("previewHrAge"), /计算/);
-assert.match(text("previewRespAge"), /2\.1/);
-assert.match(text("previewRespAge"), /失脸/);
+assert.equal(elements.previewRespAge, undefined);
+const template = fs.readFileSync(path.join(path.dirname(source), "../templates/index.html"), "utf8");
+assert.match(template, /id="previewResp">--<\/b> 次\/分/);
+assert.doesNotMatch(template, /id="previewRespAge"/);
+context.receivePreviewStatus({ ...status,
+  respiration_visual: { rate: 16.8, status: "face_missing", age_seconds: 5 },
+}, ++now);
+assert.equal(text("previewResp"), "16.8");
+context.receivePreviewStatus({ ...status,
+  respiration_visual: { rate: null, status: "waiting_face" },
+}, ++now);
+assert.equal(text("previewResp"), "--");
 
 context.receivePreviewStatus({ ...status, vitals: { model_sbp: 140, model_dbp: 90 } }, ++now);
 assert.equal(text("previewBp"), "--/--", "uncalibrated BP must not look calibrated");
@@ -63,6 +73,7 @@ now += 4000;
 watchdog();
 assert.equal(text("previewHr"), "--");
 assert.equal(text("previewSpo2"), "--");
+assert.equal(text("previewResp"), "--");
 assert.equal(context.receivePreviewStatus(status, now - 4000), false);
 assert.equal(text("previewHr"), "--");
 assert.equal(context.receivePreviewStatus(status, now), true);

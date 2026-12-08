@@ -17,12 +17,9 @@ from .models import RRWaveNet, RhythmFormerExtractor, load_checkpoint_strict
 from .visual_rr import VisualRRHead
 from .control_study import LongVisualHead
 from .experiment import resolve_device, sha256, write_json
+from .inference_paths import DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_VISUAL  # noqa: F401
 
-PROJECT=Path(__file__).resolve().parents[1]
 OFFICIAL_FRONTEND_SHA256='82221b2f574d94c94b2ddd9f80e725242b9e2ce1aa875a06c7afea964f94b656'
-DEFAULT_FRONTEND=PROJECT/'PreTrainedModels/UBFC_cross_RhythmFormer.pth'
-DEFAULT_RPPG=PROJECT/'checkpoints/respiration/rppg_bidmc_fold1.pt'
-DEFAULT_VISUAL=PROJECT/'checkpoints/respiration/visual_short_fold1.pt'
 
 
 class RRHead:

@@ -8,5 +8,5 @@ venv/
 checkpoints/*
 !checkpoints/respiration/
 checkpoints/respiration/*
-!checkpoints/respiration/rppg_bidmc_fold1.pt
-!checkpoints/respiration/visual_short_fold1.pt
+!checkpoints/respiration/rrwavenet_pearson_author_fallback_fold4_v1.pt
+!checkpoints/respiration/visual_long_author_fallback_fold4_v1.pt
