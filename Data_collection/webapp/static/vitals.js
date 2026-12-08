@@ -40,20 +40,24 @@ async function clearCalibration() {
 function renderVitals(v) {
   v = v || {};
   const n1 = (x) => (x == null ? "--" : x.toFixed(0));
-  $("bpVal").textContent = v.sbp == null ? "--/--" : `${n1(v.sbp)}/${n1(v.dbp)}`;
+  const calibrated = v.sbp != null && v.dbp != null;
+  const sbp = calibrated ? v.sbp : v.model_sbp;
+  const dbp = calibrated ? v.dbp : v.model_dbp;
+  $("bpLabel").textContent = calibrated ? "血压（袖带校准后）" : "血压（未校准模型估计）";
+  $("bpVal").textContent = sbp == null || dbp == null ? "--/--" : `${n1(sbp)}/${n1(dbp)}`;
   $("vSpo2Val").textContent = v.spo2 == null ? "--" : v.spo2.toFixed(1);
   const parts = [];
   if (v.error) parts.push(v.error);
   if (v.status) parts.push(v.status);
   if (v.subject) parts.push(`受试者 ${v.subject}`);
-  if (v.model_sbp != null) parts.push(`模型原始 ${v.model_sbp.toFixed(0)}/${v.model_dbp.toFixed(0)}（${v.bp_windows} 窗）`);
+  if (calibrated && v.model_sbp != null) parts.push(`模型原始 ${v.model_sbp.toFixed(0)}/${v.model_dbp.toFixed(0)}（${v.bp_windows} 窗）`);
   const c = v.calibration;
   if (c) {
     parts.push(c.model_sbp == null
       ? `校准待完成（袖带 ${c.cuff_sbp}/${c.cuff_dbp}）`
       : `已校准 ${c.time}：袖带 ${c.cuff_sbp}/${c.cuff_dbp}`);
   } else if (v.subject) {
-    parts.push("未校准：血压需先用袖带校准");
+    parts.push("可输入袖带血压进行校准");
   }
   $("vitalsMeta").textContent = parts.join(" | ") || "开启摄像头后自动估计。";
 }
