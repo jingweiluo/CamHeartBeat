@@ -5,12 +5,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Data_collection"))
 
-from webapp import camera, server
+from webapp import camera, respiration, server
 
 
 def wait_until(predicate):
@@ -157,6 +158,32 @@ def test_measurements_consume_every_frame_while_preview_thread_is_blocked():
         measurement.join(3)
 
 
+def test_temporary_detector_errors_preserve_respiration_collection():
+    engine = server.Engine()
+    source = QueueCamera(100)
+    engine.camera = source
+    engine._running = True
+    errors = []
+    engine.rhythmformer = SimpleNamespace(update=lambda *_a, **_k: None, fail=errors.append)
+
+    def detect(frame):
+        if 75 <= frame[0, 0, 0] <= 80:
+            raise RuntimeError("temporary detector error")
+        return (10, 10, 80, 80)
+
+    worker = threading.Thread(target=engine._measurement_loop, args=(source, SimpleNamespace(detect=detect)), daemon=True)
+    try:
+        worker.start()
+        assert wait_until(lambda: engine._measurement_completed_id == 100)
+        for state in (engine.respiration.snapshot(), *engine.respiration_visual.snapshot_both()):
+            assert state["status"] == "collecting"
+            assert state["seconds"] > 4.5
+        assert len(errors) == 6
+    finally:
+        engine._running = False
+        worker.join(3)
+
+
 def test_subject_change_rejects_prechange_queued_and_inflight_frames():
     begun, release, updated = threading.Event(), threading.Event(), threading.Event()
     engine = server.Engine()
@@ -250,7 +277,7 @@ def test_status_uses_processed_time_during_fresh_backlog_and_real_time_when_stal
     engine.respiration_visual = SimpleNamespace(snapshot_both=lambda now: (result(now), result(now)))
     engine.rhythmformer = SimpleNamespace(snapshot=lambda now: {**result(now), "hrv_age_seconds": round(now - 97.5, 1)})
     status = engine.status()
-    assert observed == [99.5] * 4
+    assert observed == pytest.approx([99.6] * 3 + [99.5])
     assert status["respiration"]["status"] == "measuring"
     assert status["respiration"]["age_seconds"] == 1.6
     assert status["rhythmformer"]["hrv_age_seconds"] == 2.6
@@ -265,3 +292,61 @@ def test_status_uses_processed_time_during_fresh_backlog_and_real_time_when_stal
     status = engine.status()
     assert observed == [100.1] * 4
     assert status["rhythmformer"]["status"] == "waiting_face"
+
+
+@pytest.mark.parametrize("processing_lag", [0.8, 5.2])
+def test_neural_respiration_publishes_while_fresh_camera_frames_are_queued(monkeypatch, processing_lag):
+    monkeypatch.setattr(respiration, "uniform", lambda _low, _high: 0.0)
+    source_fps = 15
+    first_timestamp = 100.0
+    engine = server.Engine()
+    window_seconds = engine.respiration_visual.window_seconds
+    frame_count = round(window_seconds * source_fps) + 1
+    now = first_timestamp + window_seconds
+    monkeypatch.setattr(server.time, "perf_counter", lambda: now)
+    started, release = threading.Event(), threading.Event()
+
+    def predict(_window):
+        started.set()
+        assert release.wait(5)
+        return {"visual": {"rr_bpm": 18.1, "valid": True}, "rppg": {"rr_bpm": 21.6, "valid": True}}
+
+    engine.respiration_visual._predictor_factory = lambda: predict
+    camera = QueueCamera()
+    engine.camera = camera
+    face = (12, 12, 24, 24)
+    try:
+        for i in range(frame_count):
+            timestamp = first_timestamp + i / source_fps
+            frame = np.full((64, 64, 3), (0, i // 256, i % 256), dtype=np.uint8)
+            engine.respiration_visual.update(frame, face, timestamp)
+        engine._measurement_completed_id = frame_count
+        engine._measurement_completed_mono = now
+        assert started.wait(5)
+
+        now += processing_lag
+        latest_frame = (frame_count + round(processing_lag * source_fps), now - 0.01)
+        camera.latest_frame_info = lambda: latest_frame
+        during = engine.status()["respiration_visual"]
+        assert during["busy"] and during["seconds"] == round(window_seconds, 1)
+        release.set()
+
+        assert wait_until(lambda: not engine.status()["respiration_visual"]["busy"])
+        status = engine.status()
+        assert status["respiration_visual"]["rate"] == 18.1
+        assert status["respiration_rppg"]["rate"] == 21.6
+        assert status["respiration_visual"]["seconds"] == round(window_seconds, 1)
+
+        now += 0.6
+        status = engine.status()
+        assert status["respiration_visual"]["rate"] == 18.1
+        assert status["respiration_rppg"]["rate"] == 21.6
+        assert status["respiration_visual"]["seconds"] == round(window_seconds, 1)
+
+        now += 5.2
+        status = engine.status()
+        for route in ("respiration_visual", "respiration_rppg"):
+            assert status[route]["rate"] is None
+            assert status[route]["seconds"] == 0
+    finally:
+        release.set()

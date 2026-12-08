@@ -15,37 +15,69 @@ const context = {
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), context);
 const template = fs.readFileSync(path.join(path.dirname(process.argv[2]), "../templates/index.html"), "utf8");
-for (const [render, id, rate] of [
-  [context.renderRespiration, "cameraResp", 15.2],
-  [context.renderRppgRespiration, "rppgResp", 12.4],
-  [context.renderPosRespiration, "posAmResp", 18.8],
-]) {
-  render(null);
-  assert.equal(elements[id].textContent, "--", id);
-  for (const status of ["measuring", "face_missing", "waiting_frame", "processing", "waiting_worker", "low_signal"]) {
-    render({ rate, status, age_seconds: 5, seconds: 19, busy: true });
-    assert.equal(elements[id].textContent, rate.toFixed(1), `${id} ${status}`);
-  }
-  for (const status of ["waiting_face", "collecting", "error"]) {
-    render({ rate: null, status, seconds: 7, error: "测试错误" });
-    assert.equal(elements[id].textContent, "--", `${id} ${status}`);
-  }
-  assert.equal(elements[`${id}Meta`], undefined);
+for (const id of ["cameraResp", "rppgResp", "posAmResp"]) {
   assert.match(template, new RegExp(`id="${id}">--</span><span class="unit">次/分`));
-  assert.ok(!template.includes(`id="${id}Meta"`));
 }
+assert.match(template, /id="neuralRespStatus">RRWaveNet \/ 视觉 TCN · 等待人脸/);
+assert.match(template, /POS \+ AM · <span id="posAmRespStatus">等待人脸/);
 assert.doesNotMatch(template, /单次失脸|标注旧值延迟/);
+
+const visualReading = { rate: 15.2, status: "measuring", seconds: 32, window_seconds: 32 };
+const rppgReading = { ...visualReading, rate: 12.4 };
+context.renderRespiration(null);
+context.renderPosRespiration(null);
+assert.equal(elements.cameraResp.textContent, "--");
+assert.equal(elements.rppgResp.textContent, "--");
+assert.equal(elements.posAmResp.textContent, "--");
+for (const [status, seconds, rate, message] of [
+  ["collecting", 15.2, null, "采集中：15.2 / 32.0 秒"],
+  ["face_missing", 15.2, null, "等待人脸 · 15.2 / 32.0 秒"],
+  ["processing", 32, null, "采集完成，计算中"],
+  ["waiting_worker", 32, null, "等待计算"],
+  ["measuring", 32, 15.2, "正在测量"],
+  ["face_missing", 32, 15.2, "等待人脸"],
+  ["waiting_frame", 32, 15.2, "等待画面"],
+  ["waiting_face", 0, null, "等待人脸"],
+  ["low_signal", 15.2, null, "等待有效读数 · 15.2 / 32.0 秒"],
+  ["low_signal", 32, null, "等待有效读数"],
+  ["error", 0, null, "计算失败"],
+  ["disabled", 0, null, "推理已关闭"],
+]) {
+  const snapshot = { status, seconds, window_seconds: 32, rate, age_seconds: 3.5, error: "测试错误" };
+  context.renderRespiration({ visual: snapshot, rppg: snapshot });
+  context.renderPosRespiration(snapshot);
+  for (const id of ["cameraResp", "rppgResp", "posAmResp"]) {
+    assert.equal(elements[id].textContent, rate == null ? "--" : "15.2", `${id} ${status}`);
+  }
+  assert.equal(elements.neuralRespStatus.textContent, `RRWaveNet / 视觉 TCN · ${message}`);
+  assert.equal(elements.posAmRespStatus.textContent, message);
+}
+const shortWindow = { status: "collecting", seconds: 2.5, window_seconds: 160 / 30, rate: null };
+context.renderRespiration({ visual: shortWindow, rppg: shortWindow });
+assert.equal(elements.neuralRespStatus.textContent, "RRWaveNet / 视觉 TCN · 采集中：2.5 / 5.3 秒");
+const pausedShortWindow = { ...shortWindow, seconds: 5.3, status: "face_missing", rate: 15.2 };
+context.renderRespiration({ visual: pausedShortWindow, rppg: pausedShortWindow });
+assert.equal(elements.neuralRespStatus.textContent, "RRWaveNet / 视觉 TCN · 等待人脸");
+assert.equal(elements.cameraResp.textContent, "15.2");
+context.renderRespiration({ visual: visualReading, rppg: { rate: null, status: "error" } });
+assert.equal(elements.cameraResp.textContent, "15.2");
+assert.equal(elements.rppgResp.textContent, "--");
+assert.equal(elements.neuralRespStatus.textContent, "RRWaveNet · 计算失败；视觉 TCN · 正在测量");
+
 context.initRespiration();
-context.receiveRespirationStatus({ rate: 15.2, status: "measuring", seconds: 32 }, now);
+context.receiveRespirationStatus(visualReading, rppgReading, now);
 assert.equal(elements.cameraResp.textContent, "15.2");
 now += 4000;
 watchdog();
 assert.equal(elements.cameraResp.textContent, "--");
-context.receiveRespirationStatus({ rate: 15.2, status: "measuring", seconds: 32 }, now - 4000);
+assert.match(elements.neuralRespStatus.textContent, /连接中断/);
+context.receiveRespirationStatus(visualReading, rppgReading, now - 4000);
 assert.equal(elements.cameraResp.textContent, "--");
-context.receiveRespirationStatus({ rate: null, status: "waiting_face", seconds: 0 }, now);
-context.receiveRespirationStatus({ rate: 15.2, status: "measuring", seconds: 32 }, now - 1000);
+const waitingFace = { rate: null, status: "waiting_face", seconds: 0 };
+context.receiveRespirationStatus(waitingFace, waitingFace, now);
+context.receiveRespirationStatus(visualReading, rppgReading, now - 1000);
 assert.equal(elements.cameraResp.textContent, "--");
+assert.match(elements.neuralRespStatus.textContent, /等待人脸/);
 
 assert.equal(typeof context.renderRhythmformer, "function", "RhythmFormer heart/PRV route must render independently");
 sdnnAbsent = true;
@@ -65,7 +97,7 @@ assert.equal(elements.rhythmHr.textContent, "--");
 assert.equal(elements.rhythmRmssd.textContent, "--");
 assert.match(elements.rhythmHrMeta.textContent, /模型不可用/);
 assert.match(elements.rhythmHrvMeta.textContent, /质量/);
-context.receiveRppgRespirationStatus({ rate: 12.4, status: "measuring" }, now);
+context.receiveRespirationStatus(visualReading, rppgReading, now);
 context.receivePosRespirationStatus({ rate: 18.8, status: "measuring" }, now);
 context.receiveRhythmformerStatus({ heart_rate: 72.5, sdnn_ms: 36.2, rmssd_ms: 22.4,
   status: "measuring", hrv_status: "ok" }, now);
@@ -76,7 +108,7 @@ assert.equal(elements.posAmResp.textContent, "--");
 assert.equal(elements.rhythmHr.textContent, "--");
 assert.equal(elements.rhythmRmssd.textContent, "--");
 assert.match(elements.rhythmHrMeta.textContent, /平台/);
-context.receiveRppgRespirationStatus({ rate: 12.4, status: "measuring" }, now - 4000);
+context.receiveRespirationStatus(visualReading, rppgReading, now - 4000);
 context.receivePosRespirationStatus({ rate: 18.8, status: "measuring" }, now - 4000);
 context.receiveRhythmformerStatus({ heart_rate: 72.5, rmssd_ms: 22.4, status: "measuring" }, now - 4000);
 assert.equal(elements.rppgResp.textContent, "--", "late response must not restore RRWaveNet rate");
@@ -123,6 +155,10 @@ async function checkMainPolling() {
   assert.equal(element("rppgResp").textContent, "12.1");
   assert.equal(element("cameraResp").textContent, "13.2");
   assert.equal(element("posAmResp").textContent, "14.3");
+  status.respiration_rppg = status.respiration_visual = { status: "collecting", seconds: 15.2, window_seconds: 32 };
+  await vm.runInContext("pollStatus()", appContext);
+  assert.match(element("neuralRespStatus").textContent, /采集中：15\.2 \/ 32\.0 秒/);
+  assert.equal(element("posAmRespStatus").textContent, "正在测量");
 }
 checkMainPolling().catch((error) => { console.error(error); process.exitCode = 1; });
 context.renderRhythmformer({ heart_rate: 72.5, status: "measuring", age_seconds: 1,

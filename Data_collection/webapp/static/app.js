@@ -143,8 +143,7 @@ async function pollStatus() {
     receiveBcgStatus(st.bcg, requestAt);
     renderVitals(st.vitals);
     receiveRhythmformerStatus(st.rhythmformer, requestAt);
-    receiveRppgRespirationStatus(st.respiration_rppg, requestAt);
-    receiveRespirationStatus(st.respiration_visual, requestAt);
+    receiveRespirationStatus(st.respiration_visual, st.respiration_rppg, requestAt);
     receivePosRespirationStatus(st.respiration, requestAt);
     const pill = $("statusPill");
     if (st.camera_on) { pill.textContent = "摄像头运行中"; pill.className = "pill on"; }

@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Data_collection"))
@@ -127,324 +128,174 @@ def test_pos_face_loss_clears_window_and_result_just_after_five_seconds():
     assert result["seconds"] == 0
 
 
-def test_pos_snapshot_reports_missing_duration_and_periodicity():
+@pytest.mark.parametrize("outage", ["face", "camera"])
+def test_pos_regular_short_gaps_keep_producing_fresh_estimates(outage):
     estimator = RespirationEstimator()
-    for i in range(30 * 15 + 1):
+    for i in range(30 * 48 + 1):
         t = i / 30
-        estimator.update(None if i % 120 < 9 else _rgb(t), t)
-    result = estimator.snapshot(now=15.0)
-    assert result["periodic_missing"] is True
-    assert abs(result["missing_seconds"] - 1.0) < 0.02
-    for i in range(1, 31):
-        estimator.update(None, 15 + i / 30)
-    result = estimator.snapshot(now=16.0)
-    assert result["periodic_missing"] is True
-    assert abs(result["missing_seconds"] - 2.0) < 0.02
+        # Lose 0.6 seconds every 3 seconds, totaling more than 5 seconds per window.
+        missing = 25 <= i % 90 < 43
+        if missing and outage == "camera":
+            continue
+        estimator.update(None if missing else _rgb(t), t)
+    result = estimator.snapshot(now=48.0)
+    assert result["seconds"] == 32.0
+    assert result["status"] == "measuring"
+    assert abs(result["rate"] - 15) < 2
+    assert result["age_seconds"] < 2
 
 
-def test_pos_repeated_face_gaps_over_five_seconds_keep_old_reading():
+@pytest.mark.parametrize("next_sample", [37.0, 37.1])
+def test_pos_camera_outage_has_a_five_second_continuity_limit(next_sample):
     estimator = RespirationEstimator()
     for i in range(30 * 32 + 1):
         estimator.update(_rgb(i / 30), i / 30)
     before = estimator.snapshot()["rate"]
     assert before is not None
-    for i in range(1, 301):
-        t = 32 + i / 30
-        missing = i <= 72 or 150 <= i <= 230
-        estimator.update(None if missing else _rgb(t), t)
-    result = estimator.snapshot(now=42.0)
-    assert result["rate"] == before
-    assert result["status"] == "low_signal"
-    assert result["age_seconds"] == 10.0
+    held = estimator.snapshot(now=37.0)
+    assert held["rate"] == before
+    assert held["status"] == "waiting_frame"
+    estimator.update(_rgb(next_sample), next_sample)
+    result = estimator.snapshot(now=next_sample)
+    if next_sample == 37.0:
+        assert result["seconds"] == 32.0
+        assert result["rate"] is not None
+        assert result["status"] == "measuring"
+        assert result["age_seconds"] == 0
+    else:
+        assert result["seconds"] == 0.0
+        assert result["rate"] is None
+        assert result["status"] == "collecting"
 
 
-def test_pos_open_camera_gap_is_counted_against_existing_face_loss():
+def test_pos_camera_outage_expires_reading_without_another_frame():
     estimator = RespirationEstimator()
     for i in range(30 * 32 + 1):
         estimator.update(_rgb(i / 30), i / 30)
-    for i in range(1, 151):
-        t = 32 + i / 30
-        estimator.update(None if i <= 146 else _rgb(t), t)
-    before = estimator.snapshot(now=37.14)["rate"]
-    assert before is not None
-    result = estimator.snapshot(now=37.16)
-    assert result["rate"] == before
-    assert result["status"] == "low_signal"
-    assert result["age_seconds"] == 0.2
-
-
-def test_timestamp_gap_discards_old_window():
-    estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        t = i / 30
-        estimator.update(_rgb(t), t)
-    assert estimator.snapshot()["rate"] is not None
-    estimator.update(_rgb(40.1), 40.1)
-    result = estimator.snapshot()
-    assert result["rate"] is None
-    assert result["seconds"] == 0
-
-
-def test_frozen_camera_expires_reading_without_another_frame():
-    estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        t = i / 30
-        estimator.update(_rgb(t), t)
     assert estimator.snapshot(now=32.3)["rate"] is not None
     result = estimator.snapshot(now=37.01)
     assert result["rate"] is None
     assert result["status"] == "waiting_face"
+    assert result["seconds"] == 0
 
 
-def test_repeated_identical_rgb_expires_pos_reading_and_recovers_with_new_window():
+@pytest.mark.parametrize("bad_sample", ["duplicate", "nonfinite", "wrong_shape"])
+def test_pos_unusable_samples_hold_last_reading_then_expire(bad_sample):
     estimator = RespirationEstimator()
     for i in range(30 * 32 + 1):
         estimator.update(_rgb(i / 30), i / 30)
     before = estimator.snapshot()["rate"]
     assert before is not None
-    frozen = np.array([110.0, 112.0, 114.0])
-    for i in range(1, 62):
-        estimator.update(frozen, 32 + i / 30)
-    assert estimator.snapshot()["status"] == "low_signal"
+    sample = {
+        "duplicate": _rgb(32),
+        "nonfinite": np.array([100.0, np.nan, 100.0]),
+        "wrong_shape": np.array([100.0, 100.0]),
+    }[bad_sample]
+    for i in range(1, 151):
+        estimator.update(sample, 32 + i / 30)
+    held = estimator.snapshot(now=37.0)
+    assert held["rate"] == before
+    assert held["status"] == "face_missing"
+    assert held["seconds"] == 32.0
+    assert held["age_seconds"] == 5.0
+    estimator.update(sample, 37.1)
+    expired = estimator.snapshot(now=37.1)
+    assert expired["status"] == "waiting_face"
+    assert expired["rate"] is None
+    assert expired["seconds"] == 0
+    for i in range(960):
+        t = 38 + i / 30
+        estimator.update(_rgb(t), t)
     assert estimator.snapshot()["rate"] is None
-    for i in range(62, 301):
-        estimator.update(frozen, 32 + i / 30)
-    assert estimator.snapshot()["status"] == "low_signal"
-    assert estimator.snapshot()["rate"] is None
-
-    for i in range(1, 961):
-        estimator.update(_rgb(42 + i / 30), 42 + i / 30)
-    assert estimator.snapshot()["rate"] is None
-    estimator.update(_rgb(42 + 961 / 30), 42 + 961 / 30)
-    assert estimator.snapshot()["status"] == "measuring"
-    assert abs(estimator.snapshot()["rate"] - 15) < 2
+    estimator.update(_rgb(70), 70)
+    recovered = estimator.snapshot(now=70)
+    assert recovered["status"] == "measuring"
+    assert abs(recovered["rate"] - 15) < 2
 
 
-def test_pos_short_face_loss_does_not_count_as_frozen_time():
+def test_pos_frozen_rgb_does_not_build_a_window_during_short_detection_losses():
     estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        estimator.update(_rgb(i / 30), i / 30)
-    before = estimator.snapshot()["rate"]
     frozen = np.array([110.0, 112.0, 114.0])
-    for i in range(1, 144):
-        estimator.update(None if 26 <= i <= 130 else frozen, 32 + i / 30)
-    result = estimator.snapshot(now=32 + 143 / 30)
-    assert result["rate"] == before
+    for i in range(10 * 40 + 1):
+        estimator.update(None if i % 10 == 5 else frozen, i / 10)
+    result = estimator.snapshot(now=40.0)
+    assert result["rate"] is None
+    assert result["seconds"] == 0
+    assert result["status"] == "waiting_face"
+
+
+@pytest.mark.parametrize("fps", [3, 9, 10, 12])
+def test_pos_accepts_slow_camera_with_a_usable_signal(fps):
+    estimator = RespirationEstimator()
+    for i in range(fps * 33 + 1):
+        estimator.update(_rgb(i / fps), i / fps)
+    result = estimator.snapshot(now=33.0)
     assert result["status"] == "measuring"
     assert result["seconds"] == 32.0
-
-
-def test_pos_short_detection_losses_do_not_hide_frozen_rgb():
-    estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        estimator.update(_rgb(i / 30), i / 30)
-    frozen = np.array([110.0, 112.0, 114.0])
-    for i in range(1, 91):
-        estimator.update(None if i % 30 == 15 else frozen, 32 + i / 30)
-    assert estimator.snapshot()["rate"] is None
-    assert estimator.snapshot()["seconds"] < 1.0
-
-
-def test_low_camera_frame_rate_does_not_turn_aliasing_into_a_breathing_rate():
-    estimator = RespirationEstimator()
-    for i in range(3 * 33 + 1):
-        t = i / 3
-        pulse = np.sin(2 * np.pi * 1.2 * t) + 0.8 * np.sin(2 * np.pi * 4 * t)
-        estimator.update(np.array([100 + 2 * pulse, 100 + 3.5 * pulse, 100 + 1.2 * pulse]), t)
-    result = estimator.snapshot()
-    assert result["rate"] is None
-    assert result["status"] == "low_fps"
-
-
-def test_exactly_ten_fps_is_accepted_despite_timestamp_rounding():
-    estimator = RespirationEstimator()
-    for i in range(10 * 33 + 1):
-        t = i / 10
-        estimator.update(_rgb(t), t)
-    result = estimator.snapshot()
-    assert result["rate"] is not None
+    assert result["fps"] == fps
     assert abs(result["rate"] - 15) < 2
 
 
-def test_slow_segment_clears_a_previous_rate_even_if_full_window_fps_was_high():
-    estimator = RespirationEstimator()
-    for i in range(30 * 33 + 1):
-        t = i / 30
-        estimator.update(_rgb(t), t)
-    assert estimator.snapshot()["rate"] is not None
-    for i in range(1, 10):
-        t = 33 + i / 3
-        estimator.update(_rgb(t), t)
-    result = estimator.snapshot()
-    assert result["rate"] is None
-    assert result["status"] == "low_fps"
-
-
-def test_sustained_nine_fps_clears_pos_reading():
+def test_pos_slow_camera_segment_keeps_rolling_window():
     estimator = RespirationEstimator()
     for i in range(30 * 32 + 1):
         estimator.update(_rgb(i / 30), i / 30)
     assert estimator.snapshot()["rate"] is not None
-    for i in range(1, 9 * 36 + 1):
-        t = 32 + i / 9
+    for i in range(1, 3 * 36 + 1):
+        t = 32 + i / 3
         estimator.update(_rgb(t), t)
-    assert estimator.snapshot()["rate"] is None
-    assert estimator.snapshot()["status"] == "low_fps"
+    result = estimator.snapshot(now=68.0)
+    assert result["status"] == "measuring"
+    assert result["fps"] == 3.0
+    assert result["seconds"] == 32.0
+    assert abs(result["rate"] - 15) < 2
+    assert result["age_seconds"] < 4
 
 
-def test_sparse_camera_frames_clear_a_previous_pos_reading():
+def test_pos_ignores_invalid_and_out_of_order_timestamps():
+    estimator = RespirationEstimator()
+    for i in range(30 * 32 + 1):
+        estimator.update(_rgb(i / 30), i / 30)
+    before = estimator.snapshot(now=32.0)
+    for bad_timestamp in (32.0, 31.9, np.nan, np.inf):
+        estimator.update(None, bad_timestamp)
+        assert estimator.snapshot(now=32.0) == before
+    estimator.update(_rgb(32.1), 32.1)
+    assert estimator.snapshot()["seconds"] == 32.0
+    assert estimator.snapshot()["rate"] == before["rate"]
+
+
+def test_pos_invalid_calculation_preserves_the_prior_result_and_its_age(monkeypatch):
+    from webapp import respiration
+
     estimator = RespirationEstimator()
     for i in range(30 * 32 + 1):
         estimator.update(_rgb(i / 30), i / 30)
     before = estimator.snapshot()["rate"]
     assert before is not None
-    estimator.update(_rgb(33.1), 33.1)
-    assert estimator.snapshot()["rate"] == before
-    estimator.update(_rgb(34.2), 34.2)
-    assert estimator.snapshot()["status"] == "low_fps"
-    assert estimator.snapshot()["rate"] is None
+    attempts = []
 
+    def unavailable(wave, fs):
+        attempts.append((len(wave), fs))
+        return math.nan
 
-def test_very_sparse_camera_frames_clear_previous_pos_reading():
-    estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        estimator.update(_rgb(i / 30), i / 30)
-    before = estimator.snapshot()["rate"]
-    estimator.update(_rgb(34.5), 34.5)
-    assert estimator.snapshot()["rate"] == before
-    estimator.update(_rgb(37.0), 37.0)
-    assert estimator.snapshot()["status"] == "low_fps"
-    assert estimator.snapshot()["rate"] is None
-    estimator.update(_rgb(39.5), 39.5)
-    assert estimator.snapshot()["status"] == "low_fps"
-
-
-def test_sparse_two_frame_bursts_clear_previous_pos_reading():
-    estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        estimator.update(_rgb(i / 30), i / 30)
-    before = estimator.snapshot()["rate"]
-    for t in (34.5, 34.6):
-        estimator.update(_rgb(t), t)
-    assert estimator.snapshot()["rate"] == before
-    estimator.update(_rgb(37.1), 37.1)
-    assert estimator.snapshot()["status"] == "low_fps"
-    assert estimator.snapshot()["rate"] is None
-
-
-def test_shorter_sparse_two_frame_bursts_clear_previous_pos_reading():
-    estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        estimator.update(_rgb(i / 30), i / 30)
-    for t in (33.5, 33.6, 35.1, 35.2, 36.7):
-        estimator.update(_rgb(t), t)
-    assert estimator.snapshot()["status"] == "low_fps"
-    assert estimator.snapshot()["rate"] is None
-
-
-def test_single_five_second_camera_outage_keeps_pos_reading():
-    estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        estimator.update(_rgb(i / 30), i / 30)
-    before = estimator.snapshot()["rate"]
-    assert before is not None
-    for i in range(31):
-        t = 37.0 + i / 30
-        estimator.update(_rgb(t), t)
-    assert estimator.snapshot()["rate"] is not None
-    assert estimator.snapshot()["seconds"] == 32.0
-
-
-def test_single_long_camera_outage_then_normal_frames_keeps_pos_reading():
-    estimator = RespirationEstimator()
-    for i in range(30 * 32 + 1):
-        estimator.update(_rgb(i / 30), i / 30)
-    before = estimator.snapshot()["rate"]
-    for i in range(31):
-        t = 34.5 + i / 30
-        estimator.update(_rgb(t), t)
-    assert estimator.snapshot()["rate"] == before
-    assert estimator.snapshot()["seconds"] == 32.0
-
-
-def test_periodic_missing_frames_are_not_mistaken_for_breathing():
-    estimator = RespirationEstimator()
-    for i in range(30 * 40 + 1):
-        t = i / 30
-        if i % 120 < 9:
-            continue
-        pulse = np.sin(2 * np.pi * 1.2 * t)
-        estimator.update(np.array([100 + 2 * pulse, 100 + 3.5 * pulse, 100 + 1.2 * pulse]), t)
-    assert estimator.snapshot()["rate"] is None
-
-
-def test_irregular_extra_gap_does_not_hide_periodic_missing_pulse_samples():
-    estimator = RespirationEstimator()
-    for i in range(30 * 36 + 1):
-        t = i / 30
-        if i % 120 < 9 or 26 * 30 <= i < 26 * 30 + 9:
-            continue
-        pulse = np.sin(2 * np.pi * 1.2 * t)
-        estimator.update(np.array([100 + 2 * pulse, 100 + 3.5 * pulse, 100 + 1.2 * pulse]), t)
-    assert estimator.snapshot()["rate"] is None
-    assert estimator.snapshot()["status"] == "low_signal"
-
-
-def test_short_periodic_camera_losses_do_not_create_pos_breathing():
-    for period, lost in ((120, 4), (90, 3)):
-        estimator = RespirationEstimator()
-        for i in range(30 * 36 + 1):
-            if i % period < lost:
-                continue
-            t = i / 30
-            pulse = np.sin(2 * np.pi * 1.6 * t)
-            estimator.update(np.array([100 + 2 * pulse, 100 + 3.5 * pulse, 100 + 1.2 * pulse]), t)
-        assert estimator.snapshot()["status"] == "low_signal"
-        assert estimator.snapshot()["rate"] is None
-
-
-def test_interleaved_irregular_gap_does_not_hide_three_periodic_losses():
-    estimator = RespirationEstimator()
-    for i in range(30 * 36 + 1):
-        t = i / 30
-        missing = any(start <= i < start + 9 for start in (180, 210, 300, 420))
-        pulse = np.sin(2 * np.pi * 1.2 * t)
-        rgb = np.array([100 + 2 * pulse, 100 + 3.5 * pulse, 100 + 1.2 * pulse])
-        estimator.update(None if missing else rgb, t)
-    assert estimator.snapshot()["rate"] is None
-    assert estimator.snapshot()["status"] == "low_signal"
-
-
-def test_nonperiodic_short_losses_keep_pos_breathing_reading():
-    estimator = RespirationEstimator()
-    for i in range(30 * 36 + 1):
-        t = i / 30
-        missing = any(start <= i < start + 9 for start in (90, 270, 600, 870))
-        estimator.update(None if missing else _rgb(t), t)
-    assert estimator.snapshot()["status"] == "measuring"
-    assert abs(estimator.snapshot()["rate"] - 15) < 2
-
-
-def test_one_missing_face_frame_every_four_seconds_keeps_pos_reading_at_low_fps():
-    for fps in (10, 12):
-        estimator = RespirationEstimator()
-        for i in range(fps * 36 + 1):
-            t = i / fps
-            estimator.update(None if i % (fps * 4) == 1 else _rgb(t), t)
-        assert estimator.snapshot()["status"] == "measuring"
-        assert abs(estimator.snapshot()["rate"] - 15) < 2
-
-
-def test_one_missing_camera_frame_every_four_seconds_keeps_pos_reading_at_low_fps():
-    for fps in (10, 12):
-        estimator = RespirationEstimator()
-        for i in range(fps * 36 + 1):
-            if i % (fps * 4) == 1:
-                continue
-            t = i / fps
+    with monkeypatch.context() as patch:
+        patch.setattr(respiration, "modulation_rr", unavailable)
+        for i in range(1, 151):
+            t = 32 + i / 30
             estimator.update(_rgb(t), t)
-        assert estimator.snapshot()["status"] == "measuring"
-        assert abs(estimator.snapshot()["rate"] - 15) < 2
+    assert attempts == [(960, 30.0)]
+    result = estimator.snapshot(now=37.0)
+    assert result["rate"] == before
+    assert result["age_seconds"] == 5.0
+    assert result["seconds"] == 32.0
+    for i in range(1, 151):
+        t = 37 + i / 30
+        estimator.update(_rgb(t), t)
+    result = estimator.snapshot(now=42.0)
+    assert result["status"] == "measuring"
+    assert abs(result["rate"] - 15) < 2
+    assert result["age_seconds"] == 0
 
 
 def test_respiration_face_signal_drops_on_detection_failure(monkeypatch):

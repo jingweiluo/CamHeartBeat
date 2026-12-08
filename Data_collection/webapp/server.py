@@ -64,7 +64,7 @@ class Engine:
         self.vitals_subject = None
         self.vitals_error = None
         self.respiration = RespirationEstimator()
-        self.respiration_visual = VisualRespirationEstimator()
+        self.respiration_visual = VisualRespirationEstimator(clock=self._respiration_result_time)
         self.rhythmformer = RhythmFormerHeartEstimator()
         self._respiration_control_lock = threading.Lock()
 
@@ -212,21 +212,24 @@ class Engine:
                     if (generation != self._measurement_generation or frame_id <= self._measurement_min_frame_id
                             or not self.infer_enabled):
                         continue
-                    if error is not None:
-                        self.respiration.fail(error)
-                        self.respiration_visual.fail(error)
-                        self.rhythmformer.fail(error)
-                    else:
+                    resp_rgb = None
+                    if face is not None:
                         try:
                             mask, _ = br.roi_mask_for_face(frame.shape, face)
-                            resp_rgb = br.mean_rgb(frame, mask) if face is not None else None
-                            self.respiration.update(resp_rgb, mono_ts, enabled=True)
-                        except Exception as exc:  # noqa: BLE001
-                            self.respiration.fail(exc)
-                        try:
-                            self.respiration_visual.update(frame, face, mono_ts, enabled=True)
-                        except Exception as exc:  # noqa: BLE001
-                            self.respiration_visual.fail(exc)
+                            resp_rgb = br.mean_rgb(frame, mask)
+                        except (TypeError, ValueError, cv2.error):
+                            pass
+                    try:
+                        self.respiration.update(resp_rgb, mono_ts, enabled=True)
+                    except Exception as exc:  # noqa: BLE001
+                        self.respiration.fail(exc)
+                    try:
+                        self.respiration_visual.update(frame, face, mono_ts, enabled=True)
+                    except Exception as exc:  # noqa: BLE001
+                        self.respiration_visual.fail(exc)
+                    if error is not None:
+                        self.rhythmformer.fail(error)
+                    else:
                         try:
                             self.rhythmformer.update(frame, face, mono_ts, enabled=True)
                         except Exception as exc:  # noqa: BLE001
@@ -457,25 +460,37 @@ class Engine:
                 self.bcg = None
 
     # ---- 状态 ----
+    def _measurement_sample_times(self, now):
+        camera = self.camera
+        if (camera is not None and hasattr(camera, "latest_frame_info") and
+                self._measurement_completed_mono is not None):
+            latest_id, latest_mono = camera.latest_frame_info()
+            if latest_id > self._measurement_completed_id and latest_mono is not None:
+                capture_age = now - latest_mono
+                # Time spent waiting in the measurement queue is not a face outage.
+                respiration_now = self._measurement_completed_mono + max(0.0, capture_age)
+                heart_now = self._measurement_completed_mono if 0 <= capture_age <= 0.5 else now
+                return respiration_now, heart_now
+        return now, now
+
+    def _respiration_result_time(self):
+        with self._respiration_control_lock:
+            respiration_now, _ = self._measurement_sample_times(time.perf_counter())
+            return respiration_now
+
     def status(self):
         bcg = self.bcg
         with self._respiration_control_lock:
             infer_enabled = self.infer_enabled
             now = time.perf_counter()
-            sample_now = now
-            camera = self.camera
-            if (camera is not None and hasattr(camera, "latest_frame_info") and
-                    self._measurement_completed_mono is not None):
-                latest_id, latest_mono = camera.latest_frame_info()
-                if (latest_id > self._measurement_completed_id and latest_mono is not None and
-                        0 <= now - latest_mono <= 0.5):
-                    sample_now = self._measurement_completed_mono
-            lag = max(0.0, now - sample_now)
-            respiration = self.respiration.snapshot(now=sample_now)
-            respiration_visual, respiration_rppg = self.respiration_visual.snapshot_both(now=sample_now)
-            rhythmformer = self.rhythmformer.snapshot(now=sample_now)
-            if lag:
-                for result in (respiration, respiration_visual, respiration_rppg, rhythmformer):
+            respiration_now, heart_now = self._measurement_sample_times(now)
+            respiration = self.respiration.snapshot(now=respiration_now)
+            respiration_visual, respiration_rppg = self.respiration_visual.snapshot_both(now=respiration_now)
+            rhythmformer = self.rhythmformer.snapshot(now=heart_now)
+            for result, measurement_now in ((respiration, respiration_now), (respiration_visual, respiration_now),
+                                            (respiration_rppg, respiration_now), (rhythmformer, heart_now)):
+                lag = max(0.0, now - measurement_now)
+                if lag:
                     for key in ("age_seconds", "hrv_age_seconds"):
                         if result.get(key) is not None:
                             result[key] = round(result[key] + lag, 1)

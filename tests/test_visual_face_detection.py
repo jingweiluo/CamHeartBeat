@@ -1,4 +1,5 @@
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,16 +38,27 @@ def test_repeated_losses_between_heart_detection_checks_do_not_feed_background(m
                         (4, 4, 12, 12) if frame[0, 0, 0] < 20 else None)
     processor = pipeline.RppgProcessor(frame_size=(24, 24))
     assert hasattr(processor, "detect_visual_face"), "Visual respiration must check each input frame"
-    called = []
-    estimator = respiration.VisualRespirationEstimator(
-        predictor_factory=lambda: lambda _video: called.append(True) or {"rr_bpm": 15.2, "valid": True})
-    for i in range(961):
+    submitted = threading.Event()
+    blue_max = []
+    timestamp = 1000.0
+
+    def predict(video):
+        blue_max.append(video[..., 2].max())
+        submitted.set()
+        return {"rr_bpm": 15.2, "valid": True}
+
+    estimator = respiration.VisualRespirationEstimator(predictor_factory=lambda: predict, clock=lambda: timestamp)
+    accepted = 0
+    for i in range(260):
         absent = 1 <= i % 110 <= 20
-        frame = np.full((24, 24, 3), (250 if absent else 10) + i % 2, dtype=np.uint8)
-        estimator.update(frame, processor.detect_visual_face(frame), 1000 + i / 30)
-    assert estimator.snapshot()["status"] == "low_signal"
-    assert estimator.snapshot()["rate"] is None
-    assert not called
+        frame = np.full((24, 24, 3), (250 if absent else 10, i % 256, i // 256), dtype=np.uint8)
+        timestamp = 1000 + i / 30
+        estimator.update(frame, processor.detect_visual_face(frame), timestamp)
+        accepted += not absent
+        if accepted == respiration.NEURAL_WINDOW_FRAMES + 1:
+            break
+    assert submitted.wait(3)
+    assert blue_max == [10]
 
 
 def test_engine_sends_per_frame_face_status_to_visual_estimator():

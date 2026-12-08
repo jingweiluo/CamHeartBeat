@@ -60,9 +60,10 @@ class RRHead:
         self.model.to(self.device).eval().requires_grad_(False)
 
     @torch.inference_mode()
-    def predict_window(self,values):
+    def predict_window(self,values,*,window_frames=None):
+        """Predict on the trained window or an explicit experimental frame count."""
         x=np.asarray(values,dtype=np.float32)
-        length=round(self.window_s*self.fs)
+        length=round(self.window_s*self.fs) if window_frames is None else window_frames
         expected=(length,) if self.kind=='rppg' else (length,64)
         if x.shape!=expected:raise ValueError(f'Expected {expected}, got {x.shape}')
         if not np.isfinite(x).all():return dict(rr_bpm=None,valid=False,reason='nonfinite_input')

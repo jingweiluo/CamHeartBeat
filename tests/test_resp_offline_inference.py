@@ -59,6 +59,17 @@ def test_visual_head_uses_training_stats_and_rejects_wrong_checkpoints(heads,tmp
     with pytest.raises(FileNotFoundError):RRHead(tmp_path/'missing.pt','cpu')
 
 
+def test_explicit_short_window_uses_weights_without_altering_trained_length(heads):
+    windows = (np.sin(np.arange(160) / 5), np.ones((160, 64)))
+    for checkpoint, window, estimate in zip(heads, windows, (20, 18)):
+        head = RRHead(checkpoint, 'cpu')
+        with pytest.raises(ValueError, match='Expected'):
+            head.predict_window(window)
+        prediction = head.predict_window(window, window_frames=160)
+        assert prediction['rr_bpm'] == estimate and prediction['valid']
+        assert head.window_s == 32
+
+
 def test_shared_extraction_keeps_scalar_wave_out_of_visual_features():
     class Extractor:
         def __init__(self):self.model=SimpleNamespace(ConvBlockLast=torch.nn.Identity());self.calls=0

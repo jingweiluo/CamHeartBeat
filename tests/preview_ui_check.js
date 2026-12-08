@@ -92,7 +92,7 @@ async function checkSlowStatusStillUpdatesControls() {
     performance: { now: () => clock },
     setInterval: (fn, ms) => timers.push({ fn, ms }), setTimeout() {}, clearTimeout() {},
     initBcg() {}, initVitals() {}, initRespiration() {}, receiveBcgStatus() {}, renderVitals() {},
-    receiveRhythmformerStatus() {}, receiveRppgRespirationStatus() {}, receiveRespirationStatus() {}, receivePosRespirationStatus() {},
+    receiveRhythmformerStatus() {}, receiveRespirationStatus() {}, receivePosRespirationStatus() {},
     fetch: async url => {
       if (url === "/api/status" && deferred) return new Promise(resolve => pending.push(resolve));
       if (url === "/api/status" && slow) clock += 4000;

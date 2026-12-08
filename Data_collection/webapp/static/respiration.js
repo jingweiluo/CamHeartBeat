@@ -1,8 +1,7 @@
 "use strict";
 
 const liveStatuses = {
-  visual: { receivedAt: performance.now(), requestAt: 0, render: renderRespiration },
-  rppg: { receivedAt: performance.now(), requestAt: 0, render: renderRppgRespiration },
+  neural: { receivedAt: performance.now(), requestAt: 0, render: renderRespiration },
   pos: { receivedAt: performance.now(), requestAt: 0, render: renderPosRespiration },
   rhythm: { receivedAt: performance.now(), requestAt: 0, render: renderRhythmformer },
 };
@@ -15,11 +14,8 @@ function receiveLiveStatus(source, data, requestAt) {
   state.render(data);
 }
 
-function receiveRespirationStatus(respiration, requestAt) {
-  receiveLiveStatus("visual", respiration, requestAt);
-}
-function receiveRppgRespirationStatus(respiration, requestAt) {
-  receiveLiveStatus("rppg", respiration, requestAt);
+function receiveRespirationStatus(visual, rppg, requestAt) {
+  receiveLiveStatus("neural", { visual, rppg }, requestAt);
 }
 function receivePosRespirationStatus(respiration, requestAt) {
   receiveLiveStatus("pos", respiration, requestAt);
@@ -56,14 +52,39 @@ function liveStatusMessage(data, value, label) {
   return message;
 }
 
-function renderRespiration(respiration) {
-  $("cameraResp").textContent = liveValue(respiration?.rate);
+function respirationStatus(data) {
+  const seconds = data?.seconds ?? 0;
+  const windowSeconds = data?.window_seconds ?? 32;
+  const collected = liveValue(seconds);
+  const required = liveValue(windowSeconds);
+  const progress = `${collected} / ${required} 秒`;
+  const pause = seconds > 0 && seconds < windowSeconds && collected !== required ? ` · ${progress}` : "";
+  switch (data?.status) {
+    case "collecting": return `采集中：${progress}`;
+    case "processing": return "采集完成，计算中";
+    case "waiting_worker": return "等待计算";
+    case "measuring": return "正在测量";
+    case "face_missing": return `等待人脸${pause}`;
+    case "waiting_frame": return `等待画面${pause}`;
+    case "low_signal": return `等待有效读数${pause}`;
+    case "disabled": return "推理已关闭";
+    case "error": return data.error === "无法连接平台服务" ? "连接中断" : "计算失败";
+    default: return "等待人脸";
+  }
 }
-function renderRppgRespiration(respiration) {
-  $("rppgResp").textContent = liveValue(respiration?.rate);
+
+function renderRespiration(data) {
+  $("cameraResp").textContent = liveValue(data?.visual?.rate);
+  $("rppgResp").textContent = liveValue(data?.rppg?.rate);
+  const visualStatus = respirationStatus(data?.visual ?? data);
+  const rppgStatus = respirationStatus(data?.rppg ?? data);
+  $("neuralRespStatus").textContent = visualStatus === rppgStatus
+    ? `RRWaveNet / 视觉 TCN · ${visualStatus}`
+    : `RRWaveNet · ${rppgStatus}；视觉 TCN · ${visualStatus}`;
 }
 function renderPosRespiration(respiration) {
   $("posAmResp").textContent = liveValue(respiration?.rate);
+  $("posAmRespStatus").textContent = respirationStatus(respiration);
 }
 
 function renderRhythmformer(rhythm) {
