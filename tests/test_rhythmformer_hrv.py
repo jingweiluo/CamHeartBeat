@@ -39,3 +39,21 @@ def test_hrv_estimates_known_pulse_intervals_at_30_hz():
     assert result["status"] == "ok", result
     assert result["sdnn_ms"] == pytest.approx(np.std(expected, ddof=1), abs=3)
     assert result["rmssd_ms"] == pytest.approx(np.sqrt(np.mean(np.diff(expected) ** 2)), abs=3)
+
+
+def test_hrv_supports_20s_cold_start_and_harmonic_suppression():
+    pytest.importorskip("neurokit2")
+    beats = np.cumsum(.84 + .030 * np.sin(np.arange(40) * .45))
+    beats = beats[beats < 19.5] + .20
+    times = np.arange(20 * 30) / 30
+    waveform = .03 * np.sin(2 * np.pi * .2 * times)
+    for peak in beats:
+        waveform += np.exp(-.5 * ((times - peak) / .09) ** 2)
+    # Add strong 2nd-harmonic interference near 2.4 Hz (~143 BPM).
+    noisy = waveform + 0.35 * np.sin(2 * np.pi * 2.38 * times)
+    result = calculate_hrv(noisy, min_duration_s=20.0, max_rejected_fraction=0.35,
+                           expected_hr_bpm=71.5, return_details=True)
+    expected = np.diff(beats[(beats >= 1) & (beats < 19)]) * 1000
+    assert result["status"] == "ok", result
+    assert result["sdnn_ms"] == pytest.approx(np.std(expected, ddof=1), abs=6)
+    assert result["rmssd_ms"] == pytest.approx(np.sqrt(np.mean(np.diff(expected) ** 2)), abs=8)

@@ -22,24 +22,53 @@ async function api(path, method = "GET", body = null) {
 }
 
 // ---- 摄像头 ----
+let _scanningCameras = false;
 async function scanCameras() {
+  if (_scanningCameras) return;
+  _scanningCameras = true;
+  const btn = $("refreshCams");
+  if (btn) btn.disabled = true;
   try {
     const status = await api("/api/status");
     const active = status.camera_on && status.camera;
-    const cameras = active ? [status.camera.index] : (await api("/api/cameras")).cameras;
+    let devices;
+    if (active) {
+      devices = [{ index: status.camera.index, name: null }];
+    } else {
+      const res = await api("/api/cameras");
+      const rawDevices = Array.isArray(res.devices) && res.devices.length ? res.devices : null;
+      const cameras = Array.isArray(res.cameras) ? res.cameras : [];
+      devices = rawDevices || cameras.map((i) => ({ index: i, name: null }));
+    }
     const sel = $("cameraSelect");
+    const prev = sel.value;
     sel.innerHTML = "";
-    (cameras.length ? cameras : [0]).forEach((i) => {
+    const list = devices.length ? devices : [{ index: 0, name: null }];
+    list.forEach((d) => {
       const o = document.createElement("option");
-      o.value = i;
-      o.textContent = `摄像头 ${i}`;
+      o.value = d.index;
+      o.textContent = d.name ? `摄像头 ${d.index} - ${d.name}` : `摄像头 ${d.index}`;
       sel.appendChild(o);
     });
-    toast(active ? "摄像头运行中，关闭后可扫描其他设备" : `发现 ${cameras.length} 个摄像头`);
+    if (list.some((d) => String(d.index) === String(prev))) {
+      sel.value = prev;
+    }
+    toast(active ? "摄像头运行中，关闭后可扫描其他设备" : `发现 ${devices.length} 个摄像头`);
   } catch (e) { toast(e.message); }
+  finally {
+    _scanningCameras = false;
+    if (btn) btn.disabled = false;
+  }
 }
 
+let _cameraBusy = false;
 async function startCamera() {
+  if (_cameraBusy) return;
+  _cameraBusy = true;
+  const startBtn = $("startCam"), stopBtn = $("stopCam");
+  const prevText = startBtn ? startBtn.textContent : "";
+  if (startBtn) { startBtn.disabled = true; startBtn.textContent = "开启中…"; }
+  if (stopBtn) stopBtn.disabled = true;
   try {
     await api("/api/camera/start", "POST", {
       index: parseInt($("cameraSelect").value, 10),
@@ -49,11 +78,28 @@ async function startCamera() {
     });
     toast("摄像头已开启");
   } catch (e) { toast(e.message); }
+  finally {
+    _cameraBusy = false;
+    if (startBtn) { startBtn.disabled = false; startBtn.textContent = prevText || "开启摄像头"; }
+    if (stopBtn) stopBtn.disabled = false;
+  }
 }
 
 async function stopCamera() {
-  await api("/api/camera/stop", "POST");
-  toast("摄像头已关闭");
+  if (_cameraBusy) return;
+  _cameraBusy = true;
+  const startBtn = $("startCam"), stopBtn = $("stopCam");
+  if (startBtn) startBtn.disabled = true;
+  if (stopBtn) stopBtn.disabled = true;
+  try {
+    await api("/api/camera/stop", "POST");
+    toast("摄像头已关闭");
+  } catch (e) { toast(e.message); }
+  finally {
+    _cameraBusy = false;
+    if (startBtn) startBtn.disabled = false;
+    if (stopBtn) stopBtn.disabled = false;
+  }
 }
 
 // ---- 推理 ----

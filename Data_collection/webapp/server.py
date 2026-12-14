@@ -21,15 +21,20 @@ if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)
 
 import base_rppg as br  # noqa: E402
-from webapp.camera import CameraWorker, list_cameras  # noqa: E402
+from webapp.camera import CameraWorker, list_camera_devices, list_cameras  # noqa: E402
 from webapp.pipeline import RppgProcessor, VisualFaceDetector  # noqa: E402
 from webapp.recorder import SessionRecorder, list_sessions, DEFAULT_ROOT  # noqa: E402
 from webapp.oximeter import OximeterWorker, list_oximeters, hid_available  # noqa: E402
 from webapp.ble_hr import BleHrWorker, scan_hr_devices, ble_available  # noqa: E402
 from webapp.bcg import BCGWorker, list_bcg_ports, serial_available  # noqa: E402
 from webapp.vitals import VitalsEstimator, CalibrationStore  # noqa: E402
-from webapp.respiration import RespirationEstimator, VisualRespirationEstimator  # noqa: E402
+from webapp.respiration import (  # noqa: E402
+    RespirationEstimator,
+    VisualRespirationEstimator,
+    _load_head_only_predictor,
+)
 from webapp.rhythmformer import RhythmFormerHeartEstimator  # noqa: E402
+from webapp.runtime import configure_opencv_threads  # noqa: E402
 
 
 class Engine:
@@ -43,6 +48,7 @@ class Engine:
         self.ble = None
         self.bcg = None
         self._bcg_lock = threading.Lock()
+        self._camera_lock = threading.RLock()
         self.infer_enabled = True
         self.display_method = "pos"
         self._preview_jpeg = None
@@ -64,15 +70,55 @@ class Engine:
         self.vitals_subject = None
         self.vitals_error = None
         self.respiration = RespirationEstimator()
-        self.respiration_visual = VisualRespirationEstimator(clock=self._respiration_result_time)
-        self.rhythmformer = RhythmFormerHeartEstimator()
+        self.respiration_visual = VisualRespirationEstimator(
+            clock=self._respiration_result_time,
+            shared_head_factory=_load_head_only_predictor,
+            shared_active=lambda: (
+                isinstance(self.rhythmformer, RhythmFormerHeartEstimator)
+                and bool(self.rhythmformer._times)
+            ),
+        )
+        self.rhythmformer = RhythmFormerHeartEstimator(
+            on_clip_representations=self._forward_shared_representations,
+        )
         self._respiration_control_lock = threading.Lock()
+        self._warmup_lock = threading.Lock()
+        self._warmup_started = False
+
+    def _forward_shared_representations(self, wave, features, sample_time, frontend_seconds):
+        visual = self.respiration_visual
+        if visual is not None and hasattr(visual, "consume_shared_representations"):
+            visual.consume_shared_representations(wave, features, sample_time, frontend_seconds)
+
+    def warmup_models_async(self):
+        """Pre-load PyTorch/RhythmFormer, RR heads, and neurokit2 in background at server start."""
+        with self._warmup_lock:
+            if self._warmup_started:
+                return
+            self._warmup_started = True
+
+        def _warmup():
+            try:
+                if hasattr(self.rhythmformer, "warmup"):
+                    self.rhythmformer.warmup()
+                if hasattr(self.respiration_visual, "warmup_heads"):
+                    self.respiration_visual.warmup_heads()
+                import neurokit2  # noqa: F401
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_warmup, name="model-warmup", daemon=True).start()
 
     # ---- 摄像头 ----
     def start_camera(self, index, width, height, fps):
+        with self._camera_lock:
+            self._start_camera_locked(index, width, height, fps)
+
+    def _start_camera_locked(self, index, width, height, fps):
         self.stop_camera()
+        configure_opencv_threads()
         # 摄像头打开（可能阻塞数秒）与 YuNet 模型加载并行，缩短启动时间
-        camera = CameraWorker(index=index, width=width, height=height, fps=fps)
+        camera = CameraWorker(index=index, width=width, height=height, fps=fps, buffer_frames=180)
         cam_exc = []
 
         def _open():
@@ -119,6 +165,10 @@ class Engine:
         self._engine_thread.start()
 
     def stop_camera(self):
+        with self._camera_lock:
+            self._stop_camera_locked()
+
+    def _stop_camera_locked(self):
         with self._respiration_control_lock:
             self._running = False
             self._measurement_generation += 1
@@ -163,6 +213,7 @@ class Engine:
         camera = self.camera
         processor = self.processor
         last_mono = None
+        last_preview = -1e9
         while self._running and camera is not None and self.camera is camera:
             frame, wall_ts, mono_ts, camera_frame_id = camera.read()
             # 只处理新帧：引擎循环快于采集帧率时，避免重复喂入在线推理。
@@ -183,11 +234,14 @@ class Engine:
                     self.vitals_error = None
                 except Exception as exc:  # noqa: BLE001
                     self.vitals_error = f"血压/血氧估计异常: {exc}"
-            self._encode_preview(frame)
+            if mono_ts - last_preview >= 0.05:
+                self._encode_preview(frame)
+                last_preview = mono_ts
             time.sleep(0.001)
 
     def _measurement_loop(self, camera, detector):
         last_id = 0
+        detect_tracked = getattr(detector, "detect_tracked", None)
         while self._running and self.camera is camera:
             frames = camera.read_since(last_id)
             if not frames:
@@ -202,23 +256,26 @@ class Engine:
                         continue
                     generation = self._measurement_generation
                 try:
-                    face = detector.detect(frame)
+                    if detect_tracked is not None:
+                        face = detect_tracked(frame, mono_ts)
+                    else:
+                        face = detector.detect(frame)
                     error = None
                 except Exception as exc:  # noqa: BLE001
                     face, error = None, exc
+                resp_rgb = None
+                if face is not None:
+                    try:
+                        rects = br.roi_rects_for_face(frame.shape, face)
+                        resp_rgb = br.mean_rgb_from_rects(frame, rects)
+                    except (TypeError, ValueError, cv2.error):
+                        pass
                 with self._respiration_control_lock:
                     if not self._running or self.camera is not camera:
                         return
                     if (generation != self._measurement_generation or frame_id <= self._measurement_min_frame_id
                             or not self.infer_enabled):
                         continue
-                    resp_rgb = None
-                    if face is not None:
-                        try:
-                            mask, _ = br.roi_mask_for_face(frame.shape, face)
-                            resp_rgb = br.mean_rgb(frame, mask)
-                        except (TypeError, ValueError, cv2.error):
-                            pass
                     try:
                         self.respiration.update(resp_rgb, mono_ts, enabled=True)
                     except Exception as exc:  # noqa: BLE001
@@ -556,7 +613,8 @@ def video_feed():
 
 @app.route("/api/cameras")
 def api_cameras():
-    return jsonify({"cameras": list_cameras()})
+    devices = list_camera_devices()
+    return jsonify({"cameras": [d["index"] for d in devices], "devices": devices})
 
 
 @app.route("/api/camera/start", methods=["POST"])
@@ -822,6 +880,8 @@ def api_recordings():
 
 
 def run(host="127.0.0.1", port=5000, debug=False):
+    configure_opencv_threads()
+    engine.warmup_models_async()
     try:
         app.run(host=host, port=port, debug=debug, threaded=True, use_reloader=False)
     finally:

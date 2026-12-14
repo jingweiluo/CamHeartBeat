@@ -186,3 +186,11 @@ assert.match(elements.rhythmHrvMeta.textContent, /保留上次估计.*4\.8 秒/)
 context.renderRhythmformer({ heart_rate: 72.5, status: "measuring", rmssd_ms: null,
   hrv_status: "collecting", hrv_seconds: 9.5, hrv_busy: false });
 assert.equal(elements.rhythmHrvMeta.textContent, "PRV 采集中：9.5 / 60 秒。");
+context.renderRhythmformer({ heart_rate: 72.5, status: "measuring", rmssd_ms: null,
+  hrv_status: "collecting", hrv_seconds: 9.5, hrv_window_seconds: 20, hrv_busy: false });
+assert.equal(elements.rhythmHrvMeta.textContent, "PRV 采集中：9.5 / 20 秒。");
+context.renderRhythmformer({ heart_rate: 72.5, status: "measuring", rmssd_ms: 28.4,
+  hrv_status: "ok", hrv_duration_s: 25.3, hrv_age_seconds: 1.5 });
+assert.equal(elements.rhythmRmssd.textContent, "28.4");
+assert.match(elements.rhythmHrvMeta.textContent, /25\.3 秒窗/);
+assert.match(elements.rhythmHrvMeta.textContent, /1\.5 秒/);

@@ -146,17 +146,18 @@ class RespirationEstimator:
                     "age_seconds": round(age, 1) if age is not None else None}
 
 
-def _load_visual_predictor():
+def _load_rr_heads(device=None):
     import torch
-    from respiration.inference import (RRHead, extract_representations, OFFICIAL_FRONTEND_SHA256,
+    from respiration.inference import (RRHead, OFFICIAL_FRONTEND_SHA256,
                                        resolve_frontend_context, resolve_frontend_signature)
     from respiration.inference_paths import (DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_RPPG_SHA256,
                                             DEFAULT_VISUAL, DEFAULT_VISUAL_SHA256)
     from respiration.experiment import sha256
-    from respiration.models import RhythmFormerExtractor
+    from webapp.runtime import resolve_torch_device
 
     if sha256(DEFAULT_FRONTEND) != OFFICIAL_FRONTEND_SHA256:
         raise ValueError("RhythmFormer 前端权重哈希不匹配")
+    target_device = resolve_torch_device(torch, device)
     heads = {}
     errors = {}
     specifications = (
@@ -167,7 +168,7 @@ def _load_visual_predictor():
         try:
             if sha256(path) != digest:
                 raise ValueError(f"{name} 呼吸率权重哈希不匹配")
-            head = RRHead(path, "cpu")
+            head = RRHead(path, str(target_device))
             if head.kind != kind:
                 raise ValueError(f"{name} 呼吸率权重类型不匹配")
             # Verify the checkpoint's training context before using the short live context.
@@ -176,15 +177,55 @@ def _load_visual_predictor():
             heads[name] = head
         except Exception as exc:  # noqa: BLE001
             errors[name] = str(exc)
+    return specifications, heads, errors
+
+
+def _load_head_only_predictor(device=None):
+    import torch
+    from webapp.runtime import configure_torch_cpu_threads, resolve_torch_device
+
+    target_device = resolve_torch_device(torch, device)
+    specifications, heads, errors = _load_rr_heads(device=target_device)
+    if heads and target_device.type == "cpu":
+        configure_torch_cpu_threads(torch)
+
+    def predict(wave, features):
+        values = {"visual": features, "rppg": wave}
+        results = {}
+        for name, _path, _kind, _digest in specifications:
+            try:
+                if name in errors:
+                    raise ValueError(errors[name])
+                results[name] = heads[name].predict_window(values[name], window_frames=NEURAL_WINDOW_FRAMES)
+            except Exception as exc:  # noqa: BLE001
+                results[name] = {"rr_bpm": None, "valid": False, "error": str(exc)}
+        return results
+
+    return predict
+
+
+def _load_visual_predictor(device=None):
+    import torch
+    from respiration.inference import extract_representations
+    from respiration.inference_paths import DEFAULT_FRONTEND
+    from respiration.models import RhythmFormerExtractor
+    from webapp.runtime import configure_torch_cpu_threads, cpu_inference_guard, resolve_torch_device
+
+    target_device = resolve_torch_device(torch, device)
+    specifications, heads, errors = _load_rr_heads(device=target_device)
+    frontend_device = None
     if heads:
-        torch.set_num_threads(1)
-        extractor = RhythmFormerExtractor(DEFAULT_FRONTEND, next(iter(heads.values())).device)
+        frontend_device = target_device
+        if frontend_device.type == "cpu":
+            configure_torch_cpu_threads(torch)
+        extractor = RhythmFormerExtractor(DEFAULT_FRONTEND, frontend_device)
 
     def predict(video):
         values = {}
         if heads:
-            wave, features = extract_representations(extractor, video, chunk=NEURAL_WINDOW_FRAMES,
-                                                      stride=NEURAL_WINDOW_FRAMES)
+            with cpu_inference_guard(frontend_device):
+                wave, features = extract_representations(extractor, video, chunk=NEURAL_WINDOW_FRAMES,
+                                                          stride=NEURAL_WINDOW_FRAMES)
             values = {"visual": features, "rppg": wave}
         results = {}
         for name, _path, _kind, _digest in specifications:
@@ -208,11 +249,18 @@ class VisualRespirationEstimator:
     frame_notice_seconds = 0.5
     camera_gap_seconds = 0.15
 
-    def __init__(self, predictor_factory=None, clock=None):
+    def __init__(self, predictor_factory=None, clock=None, shared_head_factory=None,
+                 shared_active=None, shared_fallback_seconds=18.0):
         self._lock = threading.Lock()
+        self._head_predictor_lock = threading.Lock()
         self._predictor_factory = predictor_factory or _load_visual_predictor
+        self._initial_predictor_factory = self._predictor_factory
+        self._shared_head_factory = shared_head_factory
+        self._shared_active = shared_active
+        self._shared_fallback_seconds = float(shared_fallback_seconds)
         self._clock = clock or time.perf_counter
         self._predictor = None
+        self._shared_head_predictor = None
         self._busy = False
         self._active_generation = None
         self._generation = 0
@@ -231,6 +279,9 @@ class VisualRespirationEstimator:
             self._previous_frame = None
         self._box = None
         self._last_submitted = None
+        self._last_shared_eval = None
+        self._shared_ready_since = None
+        self._cooldown_until = None
         self._pending_result = None
         self._sample_time = None
         self._rppg_sample_time = None
@@ -241,6 +292,65 @@ class VisualRespirationEstimator:
         self._rppg_rate = None
         self._rppg_status = status
         self._rppg_error = None
+
+    def _get_shared_head_predictor(self):
+        with self._head_predictor_lock:
+            if self._shared_head_predictor is None and self._shared_head_factory is not None:
+                self._shared_head_predictor = self._shared_head_factory()
+            return self._shared_head_predictor
+
+    def warmup_heads(self):
+        """Pre-load lightweight RR heads without creating a duplicate frontend."""
+        if self._shared_head_factory is not None:
+            self._get_shared_head_predictor()
+
+    def consume_shared_representations(self, wave, features, sample_time, frontend_seconds=0.0):
+        """Run both lightweight RR heads on representations produced by RhythmFormerHeartEstimator."""
+        if self._shared_head_factory is None or wave is None or features is None:
+            return False
+        with self._lock:
+            if (self._status in ("disabled", "waiting_face") or not self._times
+                    or _reading_expired(self._times, sample_time) or self._busy):
+                return False
+            needs_first = self._rate is None or self._rppg_rate is None
+            if (not needs_first and self._last_shared_eval is not None
+                    and sample_time - self._last_shared_eval < self.interval_seconds - 0.15):
+                return False
+            self._busy = True
+            generation = self._generation
+            self._active_generation = generation
+            self._last_shared_eval = float(sample_time)
+            self._last_submitted = float(sample_time)
+            self._shared_ready_since = None
+            if self._rate is None:
+                self._status = "processing"
+            if self._rppg_rate is None:
+                self._rppg_status = "processing"
+        started = time.perf_counter()
+        try:
+            predictor = self._get_shared_head_predictor()
+            if predictor is None:
+                raise RuntimeError("Shared respiration head predictor is unavailable")
+            result = predictor(wave, features)
+            if not isinstance(result, dict):
+                raise ValueError("Expected a respiration result")
+        except Exception as exc:  # noqa: BLE001
+            result = {route: {"error": str(exc)} for route in ("visual", "rppg")}
+        elapsed = max(0.0, float(frontend_seconds)) + (time.perf_counter() - started)
+        now = self._clock()
+        with self._lock:
+            self._busy = False
+            self._active_generation = None
+            if generation != self._generation:
+                return False
+            state = self._snapshot_locked(now, False)
+            if generation != self._generation:
+                return False
+            if state["status"] in ("face_missing", "waiting_frame"):
+                self._pending_result = (result, sample_time, elapsed)
+                return True
+            self._publish_prediction(result, sample_time, elapsed)
+            return True
 
     def reset(self):
         with self._lock:
@@ -271,6 +381,8 @@ class VisualRespirationEstimator:
             self._active_generation = None
             if generation != self._generation:
                 return
+            if elapsed >= 1.5:
+                self._cooldown_until = time.perf_counter() + max(3.0, min(elapsed * 0.75, 10.0))
             state = self._snapshot_locked(now, False)
             if generation != self._generation:
                 return
@@ -375,7 +487,22 @@ class VisualRespirationEstimator:
                 if self._active_generation != self._generation:
                     self._status = "waiting_worker"
                 return
+            if (self._shared_head_factory is not None
+                    and self._predictor_factory is self._initial_predictor_factory
+                    and (self._shared_active is None or self._shared_active())):
+                now_mono = time.perf_counter()
+                if self._shared_ready_since is None:
+                    self._shared_ready_since = now_mono
+                if self._rate is None:
+                    self._status = "processing"
+                if self._rppg_rate is None:
+                    self._rppg_status = "processing"
+                if now_mono - self._shared_ready_since < self._shared_fallback_seconds:
+                    return
+                self._shared_ready_since = now_mono
             if self._last_submitted is not None and timestamp - self._last_submitted < self.interval_seconds:
+                return
+            if self._cooldown_until is not None and time.perf_counter() < self._cooldown_until:
                 return
             times = np.asarray(self._valid_times)
             frame_count = round(self.window_seconds * self.target_fs)

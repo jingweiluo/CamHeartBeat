@@ -152,7 +152,7 @@
           <div class="meta" id="rhythmHrMeta">等待连续人脸信号。</div>
           <div class="hrv-strip"><span>心率变异性（RMSSD）</span><strong id="rhythmRmssd">--</strong><span>ms</span></div>
           <div class="meta" id="rhythmHrvMeta">等待连续信号。</div>
-          <div class="hint">基于 rPPG 推导的 PRV（脉率变异性）/HRV 估计，至少需要 60 秒连续信号；CPU 计算可能持续数分钟。仅供研究，不用于医疗判断。</div>
+          <div class="hint">基于 rPPG 推导的 PRV（脉率变异性）/HRV 估计，连续采集 20 秒后首次输出，并随滚动窗口扩展至 60 秒持续更新。仅供研究，不用于医疗判断。</div>
         </div>
 
         <div class="vital-section">

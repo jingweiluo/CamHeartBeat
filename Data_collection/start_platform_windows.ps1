@@ -2,6 +2,7 @@ param(
   [string]$VenvPath = ".venv",
   [string]$HostAddress = "127.0.0.1",
   [int]$Port = 5000,
+  [string]$Device = "",
   [switch]$NoBrowser
 )
 
@@ -77,7 +78,11 @@ if (-not $NoBrowser) {
   }
 }
 try {
-  & $PyExe -X utf8 -E -s (Join-Path $ProjectRoot "run_platform.py") --host $HostAddress --port $SelectedPort
+  $RunArgs = @((Join-Path $ProjectRoot "run_platform.py"), "--host", $HostAddress, "--port", $SelectedPort)
+  if ($Device) {
+    $RunArgs += @("--device", $Device)
+  }
+  & $PyExe -X utf8 -E -s @RunArgs
   $ExitCode = $LASTEXITCODE
 } finally {
   if ($BrowserJob) {

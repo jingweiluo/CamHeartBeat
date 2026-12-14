@@ -7,7 +7,7 @@ estimates (a surrogate for HRV), not ECG-derived, verified NN measurements.
 from fractions import Fraction
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import butter, filtfilt, resample_poly
 
 
 def _time_domain(intervals_ms, valid):
@@ -20,14 +20,53 @@ def _time_domain(intervals_ms, valid):
     return sdnn, rmssd, len(successive)
 
 
+def _apply_hr_bandpass(waveform, sampling_rate, expected_hr_bpm):
+    """Attenuate harmonics and out-of-band noise around the tracked heart rate."""
+    if expected_hr_bpm is None or not np.isfinite(expected_hr_bpm):
+        return waveform
+    hr_hz = float(expected_hr_bpm) / 60.0
+    if not (0.70 <= hr_hz <= 2.60):
+        return waveform
+    low_hz = max(0.55, 0.55 * hr_hz)
+    high_hz = min(3.00, 1.55 * hr_hz)
+    nyquist = 0.5 * float(sampling_rate)
+    if high_hz <= low_hz + 0.35 or high_hz >= 0.90 * nyquist:
+        return waveform
+    b, a = butter(3, [low_hz, high_hz], btype="bandpass", fs=float(sampling_rate))
+    padlen = 3 * max(len(a), len(b))
+    if len(waveform) <= padlen:
+        return waveform
+    return filtfilt(b, a, waveform)
+
+
+def _fallback_artifact_mask(intervals_ms, valid):
+    """Robust MAD fallback when Kubios cannot evaluate a short or noisy sequence."""
+    out = valid.copy()
+    usable = intervals_ms[out]
+    if len(usable) < 4:
+        return out
+    med = float(np.median(usable))
+    mad = float(np.median(np.abs(usable - med)))
+    limit = max(180.0, 0.30 * med, 3.5 * 1.4826 * mad)
+    out &= np.abs(intervals_ms - med) <= limit
+    return out
+
+
 def calculate_hrv(rppg, sample_rate=30.0, *, min_duration_s=60.0,
-                  max_rejected_fraction=0.20, return_details=False):
+                  max_rejected_fraction=0.20, min_intervals=None,
+                  min_pairs=None, expected_hr_bpm=None,
+                  return_details=False):
     """Return a JSON-serializable SDNN/RMSSD estimate, both in milliseconds.
 
     rppg: finite, one-dimensional, uniformly sampled, continuous waveform.
     sample_rate: actual waveform sampling frequency (Hz), at least 20 Hz.
     min_duration_s: demo buffering policy, not a physiological validity threshold.
     max_rejected_fraction: engineering quality gate, not a validated confidence score.
+    min_intervals / min_pairs: optional minimum accepted interval/pair counts;
+        defaults scale down safely for ultra-short-term windows (< 45 s) while
+        keeping 20 / 10 for >= 45 s windows.
+    expected_hr_bpm: optional tracked heart rate (BPM) used for zero-phase
+        anti-harmonic bandpass conditioning before Elgendi peak detection.
 
     The signal is interpolated to 300 Hz for NeuroKit's Elgendi algorithm. This
     does not increase the native timing information. Kubios classifications
@@ -44,6 +83,11 @@ def calculate_hrv(rppg, sample_rate=30.0, *, min_duration_s=60.0,
         raise ValueError("min_duration_s must be finite and positive.")
     if not np.isfinite(max_rejected_fraction) or not 0 <= max_rejected_fraction < 1:
         raise ValueError("max_rejected_fraction must be in [0, 1).")
+
+    if min_intervals is None:
+        min_intervals = 20 if min_duration_s >= 45.0 else max(8, int(round(min_duration_s * 0.45)))
+    if min_pairs is None:
+        min_pairs = 10 if min_duration_s >= 45.0 else max(5, int(min_intervals) // 2)
 
     duration = len(x) / float(sample_rate)
     result = {
@@ -71,6 +115,7 @@ def calculate_hrv(rppg, sample_rate=30.0, *, min_duration_s=60.0,
     waveform = resample_poly(x, ratio.numerator, ratio.denominator)
     try:
         cleaned = nk.ppg_clean(waveform, sampling_rate=processing_rate, method="elgendi")
+        cleaned = _apply_hr_bandpass(cleaned, processing_rate, expected_hr_bpm)
         info = nk.ppg_findpeaks(cleaned, sampling_rate=processing_rate, method="elgendi")
         peaks = np.asarray(info["PPG_Peaks"], dtype=int)
     except (ValueError, IndexError) as error:
@@ -91,15 +136,19 @@ def calculate_hrv(rppg, sample_rate=30.0, *, min_duration_s=60.0,
 
     intervals = np.diff(peaks) / processing_rate * 1000.0
     valid = (intervals >= 300.0) & (intervals <= 2000.0)
-    artifacts, _ = nk.signal_fixpeaks(peaks, sampling_rate=processing_rate,
-                                    method="Kubios", iterative=False)
-    # NeuroKit's artifact index i denotes the interval ending at peak i.
-    # Also exclude the interval following that peak, conservatively retaining gaps.
-    for kind in ("ectopic", "missed", "extra", "longshort"):
-        for index in artifacts[kind]:
-            for interval_index in (int(index) - 1, int(index)):
-                if 0 <= interval_index < len(valid):
-                    valid[interval_index] = False
+    try:
+        artifacts, _ = nk.signal_fixpeaks(peaks, sampling_rate=processing_rate,
+                                          method="Kubios", iterative=False)
+        # NeuroKit's artifact index i denotes the interval ending at peak i.
+        # Also exclude the interval following that peak, conservatively retaining gaps.
+        for kind in ("ectopic", "missed", "extra", "longshort"):
+            for index in artifacts[kind]:
+                for interval_index in (int(index) - 1, int(index)):
+                    if 0 <= interval_index < len(valid):
+                        valid[interval_index] = False
+    except Exception:  # noqa: BLE001
+        valid = _fallback_artifact_mask(intervals, valid)
+        result["warnings"].append("kubios_fallback_mad_filter")
 
     rejected = float(1.0 - np.mean(valid))
     sdnn, rmssd, pairs = _time_domain(intervals, valid)
@@ -108,7 +157,7 @@ def calculate_hrv(rppg, sample_rate=30.0, *, min_duration_s=60.0,
     if return_details:
         result.update(peak_times_s=(peaks / processing_rate).tolist(),
                       intervals_ms=intervals.tolist(), accepted_interval_mask=valid.tolist())
-    if valid.sum() < 20 or pairs < 10 or rejected > max_rejected_fraction:
+    if valid.sum() < min_intervals or pairs < min_pairs or rejected > max_rejected_fraction:
         result["status"] = "low_quality"
         result["warnings"].append("too_many_rejected_or_too_few_usable_intervals")
         return result

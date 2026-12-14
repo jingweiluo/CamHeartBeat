@@ -1,10 +1,17 @@
 import argparse
+import sys
 import time
 from collections import deque
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+_HERE_DIR = str(Path(__file__).resolve().parent)
+if _HERE_DIR not in sys.path:
+    sys.path.insert(0, _HERE_DIR)
+
+from webapp.smoothing import HeartRateSmoother  # noqa: E402
 
 
 HR_MIN_BPM = 45
@@ -277,17 +284,16 @@ def smooth_face_box(previous, detected, alpha=0.25):
     return tuple(int(round(v)) for v in smoothed)
 
 
-def roi_mask_for_face(frame_shape, face):
-    mask = np.zeros(frame_shape[:2], dtype=np.uint8)
+def roi_rects_for_face(frame_shape, face):
     if face is None:
-        return mask, None
+        return None
 
     x, y, w, h = face
-    rects = [
+    rects = (
         (x + int(0.30 * w), y + int(0.12 * h), int(0.40 * w), int(0.16 * h)),
         (x + int(0.18 * w), y + int(0.45 * h), int(0.25 * w), int(0.22 * h)),
         (x + int(0.57 * w), y + int(0.45 * h), int(0.25 * w), int(0.22 * h)),
-    ]
+    )
 
     clipped = []
     fh, fw = frame_shape[:2]
@@ -295,9 +301,35 @@ def roi_mask_for_face(frame_shape, face):
         x1, y1 = max(0, rx), max(0, ry)
         x2, y2 = min(fw, rx + rw), min(fh, ry + rh)
         if x2 > x1 and y2 > y1:
-            mask[y1:y2, x1:x2] = 255
             clipped.append((x1, y1, x2 - x1, y2 - y1))
+    return clipped
+
+
+def roi_mask_for_face(frame_shape, face):
+    mask = np.zeros(frame_shape[:2], dtype=np.uint8)
+    clipped = roi_rects_for_face(frame_shape, face)
+    if clipped is None:
+        return mask, None
+
+    for x1, y1, rw, rh in clipped:
+        mask[y1:y1 + rh, x1:x1 + rw] = 255
     return mask, clipped
+
+
+def mean_rgb_from_rects(frame_bgr, rects):
+    if not rects:
+        return None
+    total = np.zeros(3, dtype=np.float64)
+    count = 0
+    for x1, y1, rw, rh in rects:
+        patch = frame_bgr[y1:y1 + rh, x1:x1 + rw]
+        n = patch.shape[0] * patch.shape[1]
+        if n > 0:
+            count += n
+            total += patch.sum(axis=(0, 1), dtype=np.float64)
+    if count < 64:
+        return None
+    return (total / count)[::-1]
 
 
 def mean_rgb(frame_bgr, mask):
@@ -316,6 +348,13 @@ def empty_display_results():
             "last_reliable_time": 0.0,
             "raw_bpm": None,
             "raw_confidence": None,
+            "_smoother": HeartRateSmoother(
+                window_size=7,
+                max_jump_bpm=10.0,
+                max_step_bpm=2.5,
+                ema_alpha=0.30,
+                confirm_count=4,
+            ),
         }
         for method in RPPG_METHODS
     }
@@ -335,13 +374,24 @@ def update_display_result(display_results, method, bpm, confidence, now):
     result = display_results[method]
     result["raw_bpm"] = bpm
     result["raw_confidence"] = confidence
+    smoother = result.get("_smoother")
+    if smoother is None:
+        smoother = HeartRateSmoother(
+            window_size=7,
+            max_jump_bpm=10.0,
+            max_step_bpm=2.5,
+            ema_alpha=0.30,
+            confirm_count=4,
+        )
+        result["_smoother"] = smoother
     if bpm is not None and confidence >= MIN_DISPLAY_CONFIDENCE:
-        result["bpm"] = bpm
+        result["bpm"] = smoother.update(bpm, confidence=confidence)
         result["confidence"] = confidence
         result["last_reliable_time"] = now
     elif now - result["last_reliable_time"] > DISPLAY_HOLD_SECONDS:
         result["bpm"] = None
         result["confidence"] = None
+        smoother.reset()
 
 
 def draw_plot(canvas, x, y, w, h, values, color, label, vline=None):

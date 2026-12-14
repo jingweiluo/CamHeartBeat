@@ -120,10 +120,15 @@ def face_box_haar(frame_bgr):
             raise RuntimeError("加载 Haar 人脸检测模型失败")
         _HAAR = classifier
     h, w = frame_bgr.shape[:2]
-    ratio = min(1.0, 640 / w)
-    small = cv2.resize(frame_bgr, (round(w * ratio), round(h * ratio)))
+    ratio = min(1.0, 320 / max(1, w))
+    small = cv2.resize(
+        frame_bgr,
+        (max(1, round(w * ratio)), max(1, round(h * ratio))),
+        interpolation=cv2.INTER_AREA,
+    )
+    min_side = max(20, round(45 * ratio))
     boxes = _HAAR.detectMultiScale(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY),
-                                   scaleFactor=1.1, minNeighbors=5, minSize=(45, 45))
+                                   scaleFactor=1.12, minNeighbors=5, minSize=(min_side, min_side))
     if len(boxes) == 0:
         return None
     x, y, bw, bh = max(boxes, key=lambda b: b[2] * b[3]) / ratio
