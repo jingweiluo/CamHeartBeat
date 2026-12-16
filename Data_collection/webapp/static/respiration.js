@@ -93,15 +93,17 @@ function renderRhythmformer(rhythm) {
   $("rhythmRmssd").textContent = liveValue(r.rmssd_ms);
   $("rhythmHrMeta").textContent = liveStatusMessage(r, r.heart_rate, "RhythmFormer 心率");
   const previous = r.rmssd_ms;
+  const hrvWindow = r.hrv_window_seconds ?? 60;
+  const hrvWindowLabel = Number.isInteger(hrvWindow) ? String(hrvWindow) : liveValue(hrvWindow);
   const messages = {
     collecting: r.hrv_busy
-      ? `正在计算上一段完整窗口；新窗口采集中 ${liveValue(r.hrv_seconds ?? 0)} / 60 秒。`
-      : `PRV 采集中：${liveValue(r.hrv_seconds ?? 0)} / 60 秒。`,
+      ? `正在计算上一段完整窗口；新窗口采集中 ${liveValue(r.hrv_seconds ?? 0)} / ${hrvWindowLabel} 秒。`
+      : `PRV 采集中：${liveValue(r.hrv_seconds ?? 0)} / ${hrvWindowLabel} 秒。`,
     processing: `正在计算 PRV；${retainedValue(previous, r.hrv_age_seconds)}`,
-    insufficient_data: "有效数据不足，PRV 需至少 60 秒连续信号。",
+    insufficient_data: `有效数据不足，PRV 需至少 ${hrvWindowLabel} 秒连续信号。`,
     unusable_signal: "信号不可用，请保持人脸可见并尽量静止。",
     low_quality: "信号质量不足，无法可靠估计 PRV。",
-    ok: `PRV 研究估计；${liveAge(r.hrv_age_seconds)}。`,
+    ok: `PRV 研究估计${r.hrv_duration_s != null ? `（${liveValue(r.hrv_duration_s)} 秒窗）` : ""}；${liveAge(r.hrv_age_seconds)}。`,
   };
   let hrvMessage = messages[r.hrv_status];
   if (hrvMessage && previous != null && !["ok", "processing"].includes(r.hrv_status)) {
@@ -111,7 +113,7 @@ function renderRhythmformer(rhythm) {
     hrvMessage = "等待 PRV 信号积累。";
   }
   const hrvState = { ...r, status: r.hrv_status ?? r.status, age_seconds: r.hrv_age_seconds,
-    seconds: r.hrv_seconds, window_seconds: 60 };
+    seconds: r.hrv_seconds, window_seconds: hrvWindow };
   $("rhythmHrvMeta").textContent = hrvMessage || liveStatusMessage(hrvState, previous, "PRV");
 }
 

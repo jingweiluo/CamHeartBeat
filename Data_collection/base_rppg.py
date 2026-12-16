@@ -6,6 +6,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+if __package__:
+    from .webapp.smoothing import HeartRateSmoother
+else:
+    from webapp.smoothing import HeartRateSmoother
+
 
 HR_MIN_BPM = 45
 HR_MAX_BPM = 180
@@ -316,6 +321,13 @@ def empty_display_results():
             "last_reliable_time": 0.0,
             "raw_bpm": None,
             "raw_confidence": None,
+            "_smoother": HeartRateSmoother(
+                window_size=7,
+                max_jump_bpm=10.0,
+                max_step_bpm=2.5,
+                ema_alpha=0.30,
+                confirm_count=4,
+            ),
         }
         for method in RPPG_METHODS
     }
@@ -335,13 +347,15 @@ def update_display_result(display_results, method, bpm, confidence, now):
     result = display_results[method]
     result["raw_bpm"] = bpm
     result["raw_confidence"] = confidence
+    smoother = result["_smoother"]
     if bpm is not None and confidence >= MIN_DISPLAY_CONFIDENCE:
-        result["bpm"] = bpm
+        result["bpm"] = smoother.update(bpm, confidence=confidence)
         result["confidence"] = confidence
         result["last_reliable_time"] = now
     elif now - result["last_reliable_time"] > DISPLAY_HOLD_SECONDS:
         result["bpm"] = None
         result["confidence"] = None
+        smoother.reset()
 
 
 def draw_plot(canvas, x, y, w, h, values, color, label, vline=None):
