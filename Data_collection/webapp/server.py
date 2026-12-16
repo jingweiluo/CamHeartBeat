@@ -64,9 +64,16 @@ class Engine:
         self.vitals_subject = None
         self.vitals_error = None
         self.respiration = RespirationEstimator()
-        self.respiration_visual = VisualRespirationEstimator(clock=self._respiration_result_time)
-        self.rhythmformer = RhythmFormerHeartEstimator()
+        self.respiration_visual = VisualRespirationEstimator(clock=self._respiration_result_time, shared=True)
+        self.rhythmformer = RhythmFormerHeartEstimator(
+            on_clip_representations=self.respiration_visual.consume_shared_representations)
         self._respiration_control_lock = threading.Lock()
+
+    def warmup_models(self):
+        # Load once before the first window fills, outside the camera and UI threads.
+        self.rhythmformer.warmup()
+        self.respiration_visual.warmup()
+        import neurokit2  # noqa: F401
 
     # ---- 摄像头 ----
     def start_camera(self, index, width, height, fps):
@@ -494,6 +501,9 @@ class Engine:
                     for key in ("age_seconds", "hrv_age_seconds"):
                         if result.get(key) is not None:
                             result[key] = round(result[key] + lag, 1)
+            # Expire only after adding the time spent in the measurement queue.
+            if (rhythmformer.get("age_seconds") or 0) > RhythmFormerHeartEstimator.max_heart_age:
+                rhythmformer.update(heart_rate=None, raw_heart_rate=None, status="stale")
         st = {
             "camera_on": self.camera is not None and self.camera.is_running(),
             "infer_enabled": infer_enabled,
@@ -589,6 +599,8 @@ def api_infer():
             engine.infer_enabled = bool(data["enabled"])
             if engine.infer_enabled != was_enabled:
                 engine._invalidate_measurements_locked()
+                if engine.vitals is not None:
+                    engine.vitals.reset()
             if engine.infer_enabled and not was_enabled:
                 engine.respiration.reset()
                 engine.respiration_visual.reset()
@@ -607,6 +619,8 @@ def api_infer():
 def api_reset():
     if engine.processor is not None:
         engine.processor.reset()
+    if engine.vitals is not None:
+        engine.vitals.reset()
     with engine._respiration_control_lock:
         engine._invalidate_measurements_locked()
         if engine.infer_enabled:
@@ -822,6 +836,7 @@ def api_recordings():
 
 
 def run(host="127.0.0.1", port=5000, debug=False):
+    threading.Thread(target=engine.warmup_models, name="model-warmup", daemon=True).start()
     try:
         app.run(host=host, port=port, debug=debug, threaded=True, use_reloader=False)
     finally:

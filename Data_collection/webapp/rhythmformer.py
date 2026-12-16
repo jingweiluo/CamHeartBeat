@@ -21,7 +21,7 @@ FS = 30
 CLIP = 160
 STREAM_STRIDE = 80
 MAX_STREAM_STRIDE = 148
-HR_WAVE_SECONDS = 16.0
+HR_WAVE_SECONDS = 8.0
 HRV_MIN_SECONDS = 20
 HRV_SECONDS = 60
 HRV_STRIDE = 40
@@ -123,7 +123,7 @@ class HeartPredictor:
         self.model.to(self.device).eval().requires_grad_(False)
         self.lock = threading.Lock()
 
-    def _predict(self, frames, mean, std, current=None):
+    def _predict(self, frames, mean, std, current=None, capture_features=False):
         if not np.isfinite(std) or std <= 1e-8:
             raise ValueError("Selected face region has no pixel variation")
         block = (frames.astype(np.float32) - mean) / std
@@ -131,9 +131,24 @@ class HeartPredictor:
         with self.lock, self.torch.inference_mode():
             if current is not None and not current():
                 raise InterruptedError("The sampled window is no longer current")
-            output = self.model(tensor)[0].cpu().numpy()
+            # The visual respiration head uses the input of the final rPPG projection.
+            features = []
+            if capture_features:
+                def capture(_module, inputs):
+                    features.append(inputs[0][0].detach().cpu().numpy().T.copy())
+
+                hook = self.model.ConvBlockLast.register_forward_pre_hook(capture)
+            try:
+                output = self.model(tensor)[0].cpu().numpy()
+            finally:
+                if capture_features:
+                    hook.remove()
         if output.shape != (CLIP,) or not np.isfinite(output).all() or output.std() <= 1e-8:
             raise ValueError("RhythmFormer produced an unusable rPPG window")
+        if capture_features:
+            if features[0].shape != (CLIP, 64) or not np.isfinite(features[0]).all():
+                raise ValueError("Invalid RhythmFormer visual features")
+            return output, features[0]
         return output
 
     def predict_clip(self, frames, current=None):
@@ -141,6 +156,12 @@ class HeartPredictor:
 
         mean, std = blockwise_video_moments(frames)
         return np.asarray(self._predict(frames, mean, std, current), dtype=np.float64)
+
+    def predict_clip_with_features(self, frames, current=None):
+        from respiration.models import blockwise_video_moments
+
+        mean, std = blockwise_video_moments(frames)
+        return self._predict(frames, mean, std, current, capture_features=True)
 
     def predict_heart(self, frames, current=None, prior_bpm=None):
         raw = self.predict_clip(frames, current)
@@ -177,6 +198,7 @@ class RhythmFormerHeartEstimator:
     """Collect one face, then run streaming heart and HRV inference off the camera thread."""
 
     max_gap_seconds = 5.0
+    max_heart_age = 10.0
     continuous_gap_seconds = .40
     frozen_seconds = 2.0
     min_source_fps = 10.0
@@ -188,10 +210,11 @@ class RhythmFormerHeartEstimator:
     max_stream_stride = MAX_STREAM_STRIDE
     hrv_max_rejected_fraction = HRV_MAX_REJECTED_FRACTION
 
-    def __init__(self, predictor_factory=None):
+    def __init__(self, predictor_factory=None, on_clip_representations=None):
         self._lock = threading.Lock()
         self._predictor_lock = threading.Lock()
         self._predictor_factory = predictor_factory or HeartPredictor
+        self._on_clip_representations = on_clip_representations
         self._predictor = None
         self._supports_streaming = None
         self._busy = False
@@ -213,11 +236,11 @@ class RhythmFormerHeartEstimator:
     @staticmethod
     def _make_hr_smoother():
         return HeartRateSmoother(
-            window_size=5,
+            window_size=3,
             max_jump_bpm=12.0,
             max_step_bpm=5.0,
-            ema_alpha=0.45,
-            confirm_count=3,
+            ema_alpha=0.75,
+            confirm_count=2,
             min_confidence=0.14,
             low_conf_jump_bpm=6.0,
         )
@@ -307,6 +330,9 @@ class RhythmFormerHeartEstimator:
                 self._predictor = self._predictor_factory()
             return self._predictor
 
+    def warmup(self):
+        self._get_predictor()
+
     def _blend_clip_locked(self, start_idx, raw_wave):
         clip = np.asarray(raw_wave, dtype=np.float64)
         if clip.shape != (CLIP,) or not np.isfinite(clip).all():
@@ -318,6 +344,14 @@ class RhythmFormerHeartEstimator:
         end_idx = start_idx + CLIP
         max_samples = int(round(self.hrv_max_seconds * FS))
 
+        if start_idx > self._stream_covered_end:
+            # Skipping queued frames breaks the waveform, even if the face never disappeared.
+            self._hrv_started = self._stream_t0 + start_idx / FS
+            self._hrv_status = "collecting"
+            if self._stream_covered_end:
+                self._hrv_breaks["frame_gap"] += 1
+            self._rmssd_history.clear()
+            self._sdnn_history.clear()
         if len(self._wave_num) == 0 or start_idx > self._stream_covered_end:
             self._stream_base_idx = start_idx
             self._wave_num = _HANN_WEIGHTS * clip
@@ -398,10 +432,16 @@ class RhythmFormerHeartEstimator:
         while True:
             try:
                 predictor = self._get_predictor()
-                streaming = hasattr(predictor, "predict_clip")
+                shared = self._on_clip_representations is not None and hasattr(predictor, "predict_clip_with_features")
+                streaming = shared or hasattr(predictor, "predict_clip")
                 with self._lock:
                     self._supports_streaming = streaming
-                if streaming:
+                features = None
+                if shared:
+                    started = time.perf_counter()
+                    raw_wave, features = predictor.predict_clip_with_features(frames, current)
+                    frontend_seconds = time.perf_counter() - started
+                elif streaming:
                     raw_wave = predictor.predict_clip(frames, current)
                 else:
                     raw_bpm = predictor.predict_heart(frames, current)
@@ -415,6 +455,8 @@ class RhythmFormerHeartEstimator:
                         self._busy = False
                         self._cancel_stale_window()
                         return
+                    if self._heart_time is not None and sample_time - self._heart_time > self.max_heart_age:
+                        self._hr_smoother.reset()
                     if streaming:
                         self._blend_clip_locked(start_idx, raw_wave)
                         wave = self._wave_num / self._wave_den
@@ -475,6 +517,8 @@ class RhythmFormerHeartEstimator:
                             self._error = str(exc)
                 return
 
+            if features is not None:
+                self._on_clip_representations(raw_wave, features, sample_time, frontend_seconds)
             # The completed waveform is independent of later frames and needs no extra model passes.
             if run_hrv:
                 self._run_hrv(wave, session_generation, continuity, sample_time, expected_hr)
@@ -565,32 +609,22 @@ class RhythmFormerHeartEstimator:
         if latest_idx < CLIP:
             return None
 
-        if self._stream_covered_end == 0:
-            start_idx, end_idx = 0, CLIP
-        else:
+        end_idx = CLIP if latest_idx - CLIP <= round(self.continuous_gap_seconds * FS) else latest_idx
+        if self._stream_covered_end:
             new_samples = latest_idx - self._stream_covered_end
-            min_hrv_samples = int(round(self.hrv_min_seconds * FS))
+            min_hrv_samples = self._stream_base_idx + round(self.hrv_min_seconds * FS)
             needs_first_hrv = (self._hrv is None or self._hrv.get("rmssd_ms") is None
                                or self._hrv_status == "collecting")
             hrv_milestone = (needs_first_hrv
                              and self._stream_covered_end < min_hrv_samples <= latest_idx)
             if new_samples < self.stream_stride and not hrv_milestone:
                 return None
-            if new_samples > self.max_stream_stride:
-                candidate_end = self._stream_covered_end + self.max_stream_stride
-                candidate_start = candidate_end - CLIP
-                earliest_needed = self._stream_t0 + candidate_start / FS
-                lag_samples = latest_idx - candidate_end
-                if earliest_needed >= self._times[0] - 0.1 and lag_samples <= 30 * FS:
-                    start_idx, end_idx = candidate_start, candidate_end
-                else:
-                    # Extreme CPU lag: jump to live frames so HR stays current.
-                    end_idx = latest_idx
-                    start_idx = end_idx - CLIP
-            else:
-                end_idx = latest_idx
-                start_idx = end_idx - CLIP
+            # Keep a small overlap if the last forward ran slightly over budget.
+            # Never accumulate a backlog of old clips to catch up with live video.
+            if self.max_stream_stride < new_samples <= CLIP:
+                end_idx = self._stream_covered_end + self.max_stream_stride
 
+        start_idx = end_idx - CLIP
         start_time = self._stream_t0 + start_idx / FS
         end_time = self._stream_t0 + (end_idx - 1) / FS
         self._heart_submitted = float(timestamp)
@@ -697,7 +731,9 @@ class RhythmFormerHeartEstimator:
                 self._heart_started = float(timestamp)
                 if self._stream_t0 is None:
                     self._stream_t0 = float(timestamp)
-            max_buffer_seconds = self.hrv_max_seconds + self.max_gap_seconds + 10.0
+            # Streaming HRV keeps waveforms, not a minute of RGB frames.
+            max_buffer_seconds = (CLIP / FS + 1.0 if self._supports_streaming
+                                  else self.hrv_max_seconds + self.max_gap_seconds)
             while self._times and timestamp - self._times[0] > max_buffer_seconds:
                 self._times.popleft()
                 self._frames.popleft()

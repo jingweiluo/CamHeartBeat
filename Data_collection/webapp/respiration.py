@@ -146,14 +146,12 @@ class RespirationEstimator:
                     "age_seconds": round(age, 1) if age is not None else None}
 
 
-def _load_visual_predictor():
-    import torch
-    from respiration.inference import (RRHead, extract_representations, OFFICIAL_FRONTEND_SHA256,
+def _load_head_only_predictor():
+    from respiration.inference import (RRHead, OFFICIAL_FRONTEND_SHA256,
                                        resolve_frontend_context, resolve_frontend_signature)
     from respiration.inference_paths import (DEFAULT_FRONTEND, DEFAULT_RPPG, DEFAULT_RPPG_SHA256,
                                             DEFAULT_VISUAL, DEFAULT_VISUAL_SHA256)
     from respiration.experiment import sha256
-    from respiration.models import RhythmFormerExtractor
 
     if sha256(DEFAULT_FRONTEND) != OFFICIAL_FRONTEND_SHA256:
         raise ValueError("RhythmFormer 前端权重哈希不匹配")
@@ -176,16 +174,9 @@ def _load_visual_predictor():
             heads[name] = head
         except Exception as exc:  # noqa: BLE001
             errors[name] = str(exc)
-    if heads:
-        torch.set_num_threads(1)
-        extractor = RhythmFormerExtractor(DEFAULT_FRONTEND, next(iter(heads.values())).device)
 
-    def predict(video):
-        values = {}
-        if heads:
-            wave, features = extract_representations(extractor, video, chunk=NEURAL_WINDOW_FRAMES,
-                                                      stride=NEURAL_WINDOW_FRAMES)
-            values = {"visual": features, "rppg": wave}
+    def predict(wave, features):
+        values = {"visual": features, "rppg": wave}
         results = {}
         for name, _path, _kind, _digest in specifications:
             try:
@@ -199,6 +190,25 @@ def _load_visual_predictor():
     return predict
 
 
+def _load_visual_predictor():
+    """Standalone respiration mode, used outside the shared live engine."""
+    import torch
+    from respiration.inference import extract_representations
+    from respiration.inference_paths import DEFAULT_FRONTEND
+    from respiration.models import RhythmFormerExtractor
+
+    heads = _load_head_only_predictor()
+    torch.set_num_threads(1)
+    extractor = RhythmFormerExtractor(DEFAULT_FRONTEND, "cpu")
+
+    def predict(video):
+        wave, features = extract_representations(extractor, video, chunk=NEURAL_WINDOW_FRAMES,
+                                                  stride=NEURAL_WINDOW_FRAMES)
+        return heads(wave, features)
+
+    return predict
+
+
 class VisualRespirationEstimator:
     """Run both neural breathing heads from one shared camera window."""
 
@@ -208,9 +218,10 @@ class VisualRespirationEstimator:
     frame_notice_seconds = 0.5
     camera_gap_seconds = 0.15
 
-    def __init__(self, predictor_factory=None, clock=None):
+    def __init__(self, predictor_factory=None, clock=None, shared=False):
         self._lock = threading.Lock()
-        self._predictor_factory = predictor_factory or _load_visual_predictor
+        self._predictor_lock = threading.Lock()
+        self._predictor_factory = predictor_factory or (None if shared else _load_visual_predictor)
         self._clock = clock or time.perf_counter
         self._predictor = None
         self._busy = False
@@ -222,6 +233,7 @@ class VisualRespirationEstimator:
         self._generation += 1
         self._times = deque()
         self._valid_times = deque()
+        self._session_start = None
         self._frames = deque()
         self._last_frame_time = None
         self._last_observation_time = None
@@ -253,17 +265,39 @@ class VisualRespirationEstimator:
             self._status = "error" if self._rate is None else "measuring"
             self._rppg_status = "error" if self._rppg_rate is None else "measuring"
 
-    def _run(self, video, generation, sample_time):
+    def warmup(self):
+        with self._predictor_lock:
+            if self._predictor is None:
+                self._predictor = (self._predictor_factory or _load_head_only_predictor)()
+            return self._predictor
+
+    def _start_locked(self, inputs, sample_time, frontend_seconds=0.0):
+        self._busy = True
+        self._active_generation = self._generation
+        self._last_submitted = float(sample_time)
+        if self._rate is None:
+            self._status = "processing"
+        if self._rppg_rate is None:
+            self._rppg_status = "processing"
+        threading.Thread(target=self._run,
+                         args=(inputs, self._generation, sample_time, frontend_seconds), daemon=True).start()
+
+    def consume_shared_representations(self, wave, features, sample_time, frontend_seconds):
+        with self._lock:
+            if (self._predictor_factory is not None or self._busy or self._session_start is None
+                    or sample_time < self._session_start or self._status == "disabled"):
+                return
+            self._start_locked((wave, features), sample_time, frontend_seconds)
+
+    def _run(self, inputs, generation, sample_time, frontend_seconds):
         started = time.perf_counter()
         try:
-            if self._predictor is None:
-                self._predictor = self._predictor_factory()
-            result = self._predictor(video)
+            result = self.warmup()(*inputs)
             if not isinstance(result, dict):
                 raise ValueError("Expected a respiration result")
         except Exception as exc:  # noqa: BLE001
             result = {route: {"error": str(exc)} for route in ("visual", "rppg")}
-        elapsed = time.perf_counter() - started
+        elapsed = frontend_seconds + time.perf_counter() - started
         # Capture the engine's measurement clock before taking the estimator lock.
         now = self._clock()
         with self._lock:
@@ -356,14 +390,18 @@ class VisualRespirationEstimator:
                     step = min(step, 1.0 / self.target_fs)
                 valid_time = self._valid_times[-1] + step
             self._face_missing = False
+            if self._session_start is None:
+                self._session_start = float(timestamp)
             self._times.append(float(timestamp))
             self._valid_times.append(valid_time)
-            self._frames.append(rgb)
+            if self._predictor_factory is not None:
+                self._frames.append(rgb)
             cutoff = valid_time - self.window_seconds - TIME_EPSILON
             while len(self._valid_times) > 1 and self._valid_times[1] <= cutoff:
                 self._times.popleft()
                 self._valid_times.popleft()
-                self._frames.popleft()
+                if self._frames:
+                    self._frames.popleft()
             if valid_time - self._valid_times[0] < self.window_seconds - TIME_EPSILON:
                 self._status = "collecting"
                 return
@@ -375,6 +413,13 @@ class VisualRespirationEstimator:
                 if self._active_generation != self._generation:
                     self._status = "waiting_worker"
                 return
+            if self._predictor_factory is None:
+                # In the live engine only the heart worker schedules backbone inference.
+                if self._rate is None and self._error is None:
+                    self._status = "processing"
+                if self._rppg_rate is None and self._rppg_error is None:
+                    self._rppg_status = "processing"
+                return
             if self._last_submitted is not None and timestamp - self._last_submitted < self.interval_seconds:
                 return
             times = np.asarray(self._valid_times)
@@ -384,15 +429,7 @@ class VisualRespirationEstimator:
             indices = np.where(target - times[right_idx - 1] <= times[right_idx] - target, right_idx - 1, right_idx)
             frames = list(self._frames)
             video = np.stack([frames[i] for i in indices])
-            self._busy = True
-            self._active_generation = self._generation
-            self._last_submitted = float(timestamp)
-            if self._rate is None:
-                self._status = "processing"
-            if self._rppg_rate is None:
-                self._rppg_status = "processing"
-            worker = threading.Thread(target=self._run, args=(video, self._generation, float(timestamp)), daemon=True)
-            worker.start()
+            self._start_locked((video,), float(timestamp))
 
     def _snapshot_locked(self, now, rppg):
         timestamp = now

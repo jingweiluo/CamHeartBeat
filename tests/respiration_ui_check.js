@@ -88,6 +88,9 @@ assert.equal(elements.rhythmHr.textContent, "72.5");
 assert.equal(elements.rhythmRmssd.textContent, "--");
 assert.match(elements.rhythmHrMeta.textContent, /1\.2 秒/);
 assert.match(elements.rhythmHrvMeta.textContent, /32\.0\s*\/\s*60 秒/);
+context.renderRhythmformer({ status: "stale", age_seconds: 12 });
+assert.equal(elements.rhythmHr.textContent, "--");
+assert.match(elements.rhythmHrMeta.textContent, /已过期/);
 context.renderRhythmformer({ heart_rate: 72.5, status: "measuring", age_seconds: 1.2,
   sdnn_ms: 36.2, rmssd_ms: 22.4, hrv_status: "ok", hrv_age_seconds: 4.8 });
 assert.equal(elements.rhythmRmssd.textContent, "22.4");

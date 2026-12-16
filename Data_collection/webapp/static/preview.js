@@ -7,6 +7,7 @@ function previewNumber(value, digits = 0) {
 }
 
 function previewAge(data, value) {
+  if (data.status === "stale") return "（等待新读数）";
   if (value == null) return "";
   const age = data.age_seconds == null ? "延迟未知" : `延迟 ${data.age_seconds.toFixed(1)} 秒`;
   const state = {
@@ -23,16 +24,23 @@ function renderPreview(status = {}) {
   const active = status.camera_on && status.infer_enabled;
   const hr = active ? status.rhythmformer || {} : {};
   const rr = active ? status.respiration_visual || {} : {};
-  const vitals = active && !status.vitals?.error ? status.vitals || {} : {};
+  const v = active ? status.vitals || {} : {};
+  const vitals = v.display || (v.error ? {} : v);
   $("previewSpo2").textContent = previewNumber(ox.spo2);
   $("previewPr").textContent = previewNumber(ox.pr);
   $("previewOh1").textContent = previewNumber(oh.hr);
   $("previewHr").textContent = previewNumber(hr.heart_rate, 1);
   $("previewHrAge").textContent = previewAge(hr, hr.heart_rate);
   $("previewResp").textContent = previewNumber(rr.rate, 1);
-  // 未校准的原始模型输出不能混作校准后的血压。
-  $("previewBp").textContent = `${previewNumber(vitals.sbp)}/${previewNumber(vitals.dbp)}`;
+  const calibrated = vitals.calibrated ?? (vitals.sbp != null && vitals.dbp != null);
+  const sbp = vitals.sbp ?? vitals.model_sbp;
+  const dbp = vitals.dbp ?? vitals.model_dbp;
+  const hasBp = sbp != null && dbp != null;
+  $("previewBpLabel").textContent = !hasBp ? "血压" : calibrated ? "血压（已校准）" : "血压（未校准）";
+  $("previewBp").textContent = hasBp ? `${previewNumber(sbp)}/${previewNumber(dbp)}` : "--/--";
   $("previewVideoSpo2").textContent = previewNumber(vitals.spo2, 1);
+  $("previewVitalsAge").textContent = v.display && (vitals.held || v.error)
+    ? `血压与血氧为上次估计（${previewNumber(vitals.age_seconds, 1)} 秒前）` : "";
 }
 
 function receivePreviewStatus(status, requestAt) {

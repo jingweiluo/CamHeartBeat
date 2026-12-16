@@ -37,6 +37,9 @@ assert.equal(text("previewBp"), "120/80");
 assert.equal(text("previewVideoSpo2"), "97.4");
 assert.match(text("previewHrAge"), /9\.3/);
 assert.match(text("previewHrAge"), /计算/);
+context.renderPreview({ ...status, rhythmformer: { status: "stale", age_seconds: 12 } });
+assert.equal(text("previewHr"), "--");
+assert.match(text("previewHrAge"), /等待新读数/);
 assert.equal(elements.previewRespAge, undefined);
 const template = fs.readFileSync(path.join(path.dirname(source), "../templates/index.html"), "utf8");
 assert.match(template, /id="previewResp">--<\/b> 次\/分/);
@@ -51,7 +54,18 @@ context.receivePreviewStatus({ ...status,
 assert.equal(text("previewResp"), "--");
 
 context.receivePreviewStatus({ ...status, vitals: { model_sbp: 140, model_dbp: 90 } }, ++now);
-assert.equal(text("previewBp"), "--/--", "uncalibrated BP must not look calibrated");
+assert.equal(text("previewBp"), "140/90");
+assert.match(text("previewBpLabel"), /未校准/);
+const held = { sbp: 119, dbp: 79, spo2: 97.3, calibrated: true, held: true, age_seconds: 6.2 };
+context.receivePreviewStatus({ ...status, vitals: { display: held } }, ++now);
+assert.equal(text("previewBp"), "119/79");
+assert.equal(text("previewVideoSpo2"), "97.3");
+assert.match(text("previewBpLabel"), /已校准/);
+assert.match(text("previewVitalsAge"), /上次.*6\.2/);
+context.receivePreviewStatus({ ...status, vitals: { model_sbp: 134, model_dbp: 81, spo2: 96.4 } }, ++now);
+assert.equal(text("previewVitalsAge"), "");
+assert.equal(text("previewBp"), "134/81");
+assert.equal(text("previewVideoSpo2"), "96.4");
 context.receivePreviewStatus({ ...status, oximeter_on: false, ble_on: false, camera_on: false }, ++now);
 for (const id of ["previewSpo2", "previewPr", "previewOh1", "previewHr", "previewResp", "previewVideoSpo2"]) {
   assert.equal(text(id), "--", id);

@@ -106,6 +106,8 @@ def test_signal_loss_and_new_subject_clear_live_values_but_keep_session_windows(
     before = estimator.snapshot()
     assert before["spo2"] is not None
     assert before["model_sbp"] is not None
+    assert before["display"]["sbp"] == before["model_sbp"]
+    assert not before["display"]["held"] and not before["display"]["calibrated"]
     assert estimator.windows_between(100.0, clock[0])
 
     monkeypatch.setattr(vitals, "face_box_haar", lambda frame: None)
@@ -113,9 +115,17 @@ def test_signal_loss_and_new_subject_clear_live_values_but_keep_session_windows(
     estimator.update(frame, clock[0])
     after = estimator.snapshot()
     assert after["model_sbp"] is None and after["spo2"] is None
+    assert after["display"]["held"] and after["display"]["age_seconds"] >= 2
+    assert after["display"]["sbp"] == before["model_sbp"]
+    assert after["display"]["spo2"] == before["spo2"]
+    monkeypatch.setattr(vitals, "EVAL_LOG", str(tmp_path / "reference.csv"))
+    monkeypatch.setattr(vitals, "DATA_DIR", str(tmp_path))
+    row = estimator.log_reference("subject_a", 119, 77)
+    assert row["model_sbp"] is None and row["est_spo2"] is None
     assert estimator.windows_between(100.0, clock[0])
 
     estimator.set_subject("subject_b")
+    assert estimator.snapshot()["display"] is None
     calibration = estimator.calibrate("subject_b", 120, 80)
     assert calibration["model_sbp"] is None
     result = estimator.write_session_csv(str(tmp_path), 100.0, clock[0])
@@ -173,9 +183,13 @@ def test_calibration_and_reference_api_with_real_estimator(tmp_path, monkeypatch
     assert result.status_code == 200 and result.get_json()["calibration"]["model_sbp"] is not None
     snap = client.get("/api/status").get_json()["vitals"]
     assert (snap["sbp"], snap["dbp"]) == (120.0, 80.0)
+    assert snap["display"]["calibrated"] and snap["display"]["sbp"] == 120
     result = client.post("/api/vitals/reference", json={"subject": "subject_a", "sbp": 122, "dbp": 81})
     assert result.status_code == 200 and result.get_json()["row"]["ref_spo2"] == 98
     with (tmp_path / "vitals_reference_log.csv").open(encoding="utf-8", newline="") as f:
         assert next(csv.DictReader(f))["ref_spo2"] == "98"
     assert client.post("/api/vitals/calibration/clear", json={"subject": "subject_a"}).status_code == 200
     assert not client.get("/api/status").get_json()["vitals"]["calibrated"]
+    assert not client.get("/api/status").get_json()["vitals"]["display"]["calibrated"]
+    assert client.post("/api/reset", json={}).status_code == 200
+    assert client.get("/api/status").get_json()["vitals"]["display"] is None

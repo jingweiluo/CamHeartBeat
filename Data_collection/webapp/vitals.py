@@ -190,7 +190,8 @@ class VitalsEstimator:
         self.spo2_net = StmapCNN(SPO2_MODEL)
         self.calibration = calibration or CalibrationStore()
         self.subject = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._last_display = None
         self._box = None
         self._last_detect = -1e9
         self._last_face = -1e9
@@ -203,6 +204,10 @@ class VitalsEstimator:
 
     # ---- 帧输入 ----
     def update(self, frame_bgr, ts_mono, ref_spo2=None):
+        with self._lock:
+            self._update(frame_bgr, ts_mono, ref_spo2)
+
+    def _update(self, frame_bgr, ts_mono, ref_spo2):
         if ts_mono - self._last_detect >= DETECT_INTERVAL_S:
             self._last_detect = ts_mono
             box = face_box_haar(frame_bgr)
@@ -259,6 +264,10 @@ class VitalsEstimator:
             while self.windows and ts_mono - self.windows[0][0] > 600:
                 self.windows.popleft()
         self.status_note = "估计中"
+        # Keep the last valid averages for display only. Calibration and exports use live windows.
+        bp, sp = self.model_bp(), self.model_spo2()
+        if bp is not None and sp is not None:
+            self._last_display = (ts_mono, bp[0], bp[1], sp[0])
         cal = self.calibration.get(self.subject) if self.subject else None
         if cal and cal.get("model_sbp") is None:
             self._finish_pending_calibration(cal)
@@ -303,11 +312,23 @@ class VitalsEstimator:
 
     def set_subject(self, subject):
         subject = subject or None
-        if subject != self.subject:
-            self.subject = subject
-            self._clear_buffer("受试者变更，重新积累")
+        with self._lock:
+            if subject != self.subject:
+                self.subject = subject
+                self.reset("受试者变更，重新积累")
+
+    def reset(self, note="重新积累"):
+        with self._lock:
+            self._last_display = None
+            self._box = None
+            self._last_detect = self._last_face = self._last_estimate = -1e9
+            self._clear_buffer(note)
 
     def snapshot(self):
+        with self._lock:
+            return self._snapshot()
+
+    def _snapshot(self):
         m = self.model_bp()
         s = self.model_spo2()
         cal = self.calibration.get(self.subject) if self.subject else None
@@ -324,11 +345,25 @@ class VitalsEstimator:
             "spo2_windows": 0 if s is None else s[1],
             "calibration": cal,
             "calibrated": bool(cal and cal.get("model_sbp") is not None),
+            "display": None,
             "sbp": None, "dbp": None,
         }
-        if m is not None and out["calibrated"]:
-            out["sbp"] = round(cal["cuff_sbp"] + m[0] - cal["model_sbp"], 1)
-            out["dbp"] = round(cal["cuff_dbp"] + m[1] - cal["model_dbp"], 1)
+        if self._last_display is not None:
+            ts, sbp, dbp, spo2 = self._last_display
+            if m is not None:
+                sbp, dbp = m[:2]
+            if s is not None:
+                spo2 = s[0]
+            if out["calibrated"]:
+                sbp = cal["cuff_sbp"] + sbp - cal["model_sbp"]
+                dbp = cal["cuff_dbp"] + dbp - cal["model_dbp"]
+                if m is not None:
+                    out["sbp"], out["dbp"] = round(sbp, 1), round(dbp, 1)
+            out["display"] = {
+                "sbp": round(sbp, 1), "dbp": round(dbp, 1), "spo2": round(spo2, 1),
+                "calibrated": out["calibrated"], "held": m is None or s is None,
+                "age_seconds": round(max(0., time.perf_counter() - ts), 1),
+            }
         return out
 
     # ---- 日志 ----

@@ -40,13 +40,15 @@ async function clearCalibration() {
 function renderVitals(v) {
   v = v || {};
   const n1 = (x) => (x == null ? "--" : x.toFixed(0));
-  const calibrated = v.sbp != null && v.dbp != null;
-  const sbp = calibrated ? v.sbp : v.model_sbp;
-  const dbp = calibrated ? v.dbp : v.model_dbp;
+  const display = v.display || (v.error ? {} : v);
+  const calibrated = display.calibrated ?? (display.sbp != null && display.dbp != null);
+  const sbp = display.sbp ?? display.model_sbp;
+  const dbp = display.dbp ?? display.model_dbp;
   $("bpLabel").textContent = calibrated ? "血压（袖带校准后）" : "血压（未校准模型估计）";
   $("bpVal").textContent = sbp == null || dbp == null ? "--/--" : `${n1(sbp)}/${n1(dbp)}`;
-  $("vSpo2Val").textContent = v.spo2 == null ? "--" : v.spo2.toFixed(1);
+  $("vSpo2Val").textContent = display.spo2 == null ? "--" : display.spo2.toFixed(1);
   const parts = [];
+  if (v.display && (display.held || v.error)) parts.push(`保留上次估计（${display.age_seconds.toFixed(1)} 秒前）`);
   if (v.error) parts.push(v.error);
   if (v.status) parts.push(v.status);
   if (v.subject) parts.push(`受试者 ${v.subject}`);

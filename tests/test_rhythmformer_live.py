@@ -804,3 +804,156 @@ def test_rhythmformer_estimator_suppresses_sudden_hr_jumps():
     assert idx[0] >= 5
     assert len(seen) == 5
     assert all(69.0 <= v <= 76.0 for v in seen)
+
+
+def test_expired_heart_rate_is_hidden_while_reacquiring_a_face(monkeypatch):
+    from webapp import server
+
+    engine = server.Engine()
+    estimator = RhythmFormerHeartEstimator(predictor_factory=FakePredictor)
+    engine.rhythmformer = estimator
+    feed(estimator, 0, 5.4, step=.05)
+    assert wait_until(lambda: estimator.snapshot()["heart_rate"] == 72)
+    feed(estimator, 6, 10.5, step=.05)
+    assert estimator.snapshot(now=10.5)["heart_rate"] == 72
+    feed(estimator, 11.2, 15, step=.05)
+    assert estimator.snapshot(now=15)["age_seconds"] < 10
+    with monkeypatch.context() as m:
+        m.setattr(server.time, "perf_counter", lambda: 16)
+        m.setattr(engine, "_measurement_sample_times", lambda now: (now, 15))
+        stale = engine.status()["rhythmformer"]
+    assert stale["age_seconds"] > 10
+    assert stale["status"] == "stale"
+    assert stale["heart_rate"] is None and stale["raw_heart_rate"] is None
+    feed(estimator, 15.05, 17.5, step=.05)
+    assert wait_until(lambda: estimator.snapshot(now=17.5)["heart_rate"] == 72)
+
+
+def test_live_heart_reacts_to_two_consistent_updates_but_ignores_one_spike():
+    smoother = RhythmFormerHeartEstimator._make_hr_smoother()
+    for _ in range(5):
+        smoother.update(72)
+    assert smoother.update(140) == 72
+    smoother.update(80)
+    assert smoother.update(80) >= 77
+    smoother.update(96)
+    assert smoother.update(96) >= 85
+
+
+def test_slow_worker_skips_old_clips_without_splicing_a_gap_into_hrv():
+    started, release = threading.Event(), threading.Event()
+    starts = []
+
+    class SlowPredictor:
+        def predict_clip(self, frames, current):
+            starts.append(int(frames[0, 0, 0, 0]))
+            if len(starts) == 1:
+                started.set()
+                assert release.wait(5)
+            return np.sin(np.arange(160) * 2 * np.pi / 25)
+
+    estimator = RhythmFormerHeartEstimator(predictor_factory=SlowPredictor)
+    feed(estimator, 0, 5.4)
+    assert started.wait(5)
+    for i in range(55, 210):
+        estimator.update(np.full((24, 24, 3), i, np.uint8), (4, 4, 12, 12), i / 10)
+    release.set()
+    assert wait_until(lambda: not estimator.snapshot()["busy"])
+    snap = estimator.snapshot(now=20.9)
+    assert starts == [30, 156]
+    assert snap["age_seconds"] < .1
+    assert snap["hrv_seconds"] <= 5.4 and snap["hrv_status"] == "collecting"
+    assert snap["rmssd_ms"] is None
+
+
+def test_engine_shares_one_forward_with_both_respiratory_heads_and_hrv(monkeypatch):
+    import torch
+    from webapp import rhythmformer, respiration, server
+
+    forwards, heads, hrv, hr_lengths = [], [], [], []
+    signal = np.sin(np.arange(610) * 2 * np.pi / 25).astype(np.float32)
+    waves = []
+
+    class Backbone(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.ConvBlockLast = torch.nn.Identity()
+
+        def forward(self, x):
+            forwards.append(tuple(x.shape))
+            self.ConvBlockLast(torch.ones(1, 64, 160))
+            # Preserve phase between overlapping clips instead of restarting the sine each time.
+            end = round(clock[0] * 30) + 1
+            start = 0 if len(forwards) == 1 else end - 160
+            waves.append(signal[start:start + 160])
+            return torch.from_numpy(waves[-1])[None]
+
+    def predict_heads(raw, features):
+        np.testing.assert_array_equal(raw, waves[len(heads)])
+        heads.append(features.shape)
+        return {route: {"valid": True, "rr_bpm": 15.0} for route in ("visual", "rppg")}
+
+    def predict_hrv(x, **kwargs):
+        hrv.append(len(x))
+        return dict(status="ok", rmssd_ms=23.0, sdnn_ms=26.0, duration_s=len(x) / 30)
+
+    estimate = rhythmformer.estimate_heart_rate
+
+    def estimate_recent(wave, prior_bpm):
+        hr_lengths.append(len(wave))
+        return estimate(wave, prior_bpm)
+
+    monkeypatch.setattr(rhythmformer, "estimate_heart_rate", estimate_recent)
+    monkeypatch.setattr(respiration, "_load_head_only_predictor", lambda: predict_heads)
+    monkeypatch.setattr(respiration, "_load_visual_predictor", lambda: 1 / 0)
+    monkeypatch.setattr(rhythmformer, "calculate_hrv", predict_hrv)
+    engine = server.Engine()
+    heart, rr = engine.rhythmformer, engine.respiration_visual
+    predictor = HeartPredictor.__new__(HeartPredictor)
+    predictor.torch, predictor.device = torch, torch.device("cpu")
+    predictor.lock, predictor.model = threading.Lock(), Backbone()
+    heart._predictor = predictor
+    clock = [0.]
+    rr._clock = lambda: clock[0]
+    for i in range(201):
+        clock[0] = i / 10
+        frame = np.full((24, 24, 3), (i, 20, 30), dtype=np.uint8)
+        face = (4, 4, 12, 12)
+        rr.update(frame, face, clock[0])
+        heart.update(frame, face, clock[0])
+        if heart.snapshot()["busy"]:
+            assert wait_until(lambda: not heart.snapshot()["busy"])
+            assert wait_until(lambda: not rr.snapshot()["busy"])
+    assert 5 <= len(forwards) <= 8 and set(forwards) == {(1, 160, 3, 128, 128)}
+    assert heads == [(160, 64)] * len(forwards)
+    assert len(hrv) == 1 and hrv[0] >= 600
+    assert max(hr_lengths) == 8 * 30
+    assert heart.snapshot()["rmssd_ms"] == 23
+    assert abs(heart.snapshot()["heart_rate"] - 72) < 2
+    assert all(route["rate"] is not None for route in rr.snapshot_both(now=20))
+    assert not predictor.model.ConvBlockLast._forward_pre_hooks
+
+
+def test_shared_respiration_ignores_previous_session_and_inflight_results():
+    from webapp.respiration import VisualRespirationEstimator
+
+    started, release = threading.Event(), threading.Event()
+
+    def heads(wave, features):
+        started.set()
+        assert release.wait(5)
+        return {route: {"valid": True, "rr_bpm": 15.0} for route in ("visual", "rppg")}
+
+    rr = VisualRespirationEstimator(shared=True, clock=lambda: 21.)
+    rr._predictor = heads
+    frame = np.zeros((24, 24, 3), np.uint8)
+    rr.update(frame, (4, 4, 12, 12), 20.)
+    rr.consume_shared_representations(None, None, 19., 2.)
+    assert not rr.snapshot()["busy"]
+    rr.consume_shared_representations(None, None, 20., 2.)
+    assert started.wait(5)
+    rr.reset()
+    rr.update(frame, (4, 4, 12, 12), 21.)
+    release.set()
+    assert wait_until(lambda: not rr.snapshot()["busy"])
+    assert all(route["rate"] is None for route in rr.snapshot_both(now=21.))

@@ -34,6 +34,7 @@ function liveStatusMessage(data, value, label) {
   const r = data || {};
   const messages = {
     waiting_face: "等待连续人脸信号。",
+    stale: "上次心率已过期，正在等待新的连续人脸信号。",
     disabled: "推理已关闭。",
     collecting: `采集中：${liveValue(r.seconds ?? 0)} / ${liveValue(r.window_seconds ?? 32)} 秒。`,
     processing: `正在后台计算${label}；${retainedValue(value, r.age_seconds)}`,
