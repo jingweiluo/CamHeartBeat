@@ -3,8 +3,8 @@
 模型来源：东风 BP 实验第 117 批（VV-small 77 名开发人员全量训练，冻结后在 20 人保留集测试一次）。
     BP  : BP_raw.npz       输入 = 人脸 4x4 分块 RGB 均值 / 255         -> (SBP, DBP) mmHg
     SpO2: SpO2_relative.npz 输入 = 100*(x - 窗均值)/max(窗均值, 1)      -> SpO2 %
-输入构造与训练完全一致：
-    1. Haar 最大人脸框，中心不变放大 1.5 倍（同训练数据 run_pipeline.face_roi），框在一段内固定；
+输入沿用原时空图格式，人脸框改为与心率共用：
+    1. 主线程传入已扩展的 RetinaFace 稳定框，确认移位后重新积累；
     2. 框内裁剪 -> INTER_AREA 缩放到 128x128 -> RGB -> 4x4 分块均值（16 块 x 3 通道）；
     3. 按 30 Hz 网格取最近帧，160 帧（5.33 s）为一窗，得到 [3, 16, 160] 时空图。
 血压按指标要求做个体校准：输出 = 袖带值 + (当前模型均值 - 校准时模型均值)。
@@ -34,10 +34,7 @@ SPO2_MODEL = "SpO2_relative"
 FS = 30.0
 WIN = 160
 CROP = 128
-DETECT_INTERVAL_S = 1.0     # Haar 检测间隔
 ESTIMATE_INTERVAL_S = 1.0   # 每秒出一窗
-FACE_LOST_S = 1.5           # 超过该时间无脸则清空缓冲
-BOX_SWITCH_IOU = 0.6        # 新框与当前框 IoU 低于此值才换框（并清空缓冲，避免窗内跳变）
 MAX_GAP_S = 0.25            # 窗内相邻帧最大间隔，超过视为断流
 BP_AVG_S = 30.0             # 血压按最近 30 s 的窗平均
 SPO2_AVG_S = 10.0           # 血氧按最近 10 s 的窗平均
@@ -104,40 +101,11 @@ def stmap_relative(blocks):
 
 
 # ---------------------------------------------------------------- 人脸框与分块
-_HAAR = None
-
-
-def face_box_haar(frame_bgr):
-    """与训练数据完全相同：最大 Haar 人脸，中心不变放大 1.5 倍，返回 (x1, y1, x2, y2) 或 None。"""
-    global _HAAR
-    if _HAAR is None:
-        _HAAR = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    h, w = frame_bgr.shape[:2]
-    ratio = min(1.0, 640 / w)
-    small = cv2.resize(frame_bgr, (round(w * ratio), round(h * ratio)))
-    boxes = _HAAR.detectMultiScale(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY),
-                                   scaleFactor=1.1, minNeighbors=5, minSize=(45, 45))
-    if len(boxes) == 0:
-        return None
-    x, y, bw, bh = max(boxes, key=lambda b: b[2] * b[3]) / ratio
-    cx, cy = x + bw / 2, y + bh / 2
-    return (max(0, int(cx - .75 * bw)), max(0, int(cy - .75 * bh)),
-            min(w, int(cx + .75 * bw)), min(h, int(cy + .75 * bh)))
-
-
 def block_means(frame_bgr, box):
     x1, y1, x2, y2 = box
     crop = cv2.cvtColor(cv2.resize(frame_bgr[y1:y2, x1:x2], (CROP, CROP), interpolation=cv2.INTER_AREA),
                         cv2.COLOR_BGR2RGB)
     return crop.reshape(4, 32, 4, 32, 3).mean((1, 3), dtype=np.float32).reshape(16, 3)
-
-
-def _iou(a, b):
-    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
-    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    inter = ix * iy
-    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / union if union > 0 else 0.0
 
 
 # ---------------------------------------------------------------- 校准存储
@@ -183,9 +151,8 @@ class VitalsEstimator:
         self.spo2_net = StmapCNN(SPO2_MODEL)
         self.calibration = calibration or CalibrationStore()
         self.subject = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._box = None
-        self._last_detect = -1e9
         self._last_face = -1e9
         self._last_estimate = -1e9
         self._t = deque()
@@ -194,20 +161,22 @@ class VitalsEstimator:
         self.status_note = "等待人脸"
 
     # ---- 帧输入 ----
-    def update(self, frame_bgr, ts_mono, ref_spo2=None):
-        if ts_mono - self._last_detect >= DETECT_INTERVAL_S:
-            self._last_detect = ts_mono
-            box = face_box_haar(frame_bgr)
-            if box is not None:
-                self._last_face = ts_mono
-                if self._box is None or _iou(box, self._box) < BOX_SWITCH_IOU:
-                    self._box = box
-                    self._clear_buffer("人脸框更新，重新积累")
-        if self._box is None or ts_mono - self._last_face > FACE_LOST_S:
-            if self._box is not None:
-                self._box = None
-                self._clear_buffer("人脸丢失")
-            return
+    def update(self, frame_bgr, ts_mono, ref_spo2=None, *, face=None):
+        with self._lock:
+            if face is None:
+                if self._box is not None:
+                    self._box = None
+                    self._clear_buffer("等待人脸稳定框")
+                return
+            x, y, w, h = face
+            box = (x, y, x + w, y + h)
+            if box != self._box:
+                self._box = box
+                self._clear_buffer("人脸框更新，重新积累")
+            self._last_face = ts_mono
+            self._update(frame_bgr, ts_mono, ref_spo2)
+
+    def _update(self, frame_bgr, ts_mono, ref_spo2):
         self._t.append(ts_mono)
         self._b.append(block_means(frame_bgr, self._box))
         while self._t and ts_mono - self._t[0] > WIN / FS + 2.0:
@@ -291,8 +260,17 @@ class VitalsEstimator:
             cal.update(model_sbp=m[0], model_dbp=m[1], model_windows=m[2])
             self.calibration.set(self.subject, cal)
 
+    def reset(self):
+        with self._lock:
+            self._box = None
+            self.windows.clear()
+            self._last_estimate = -1e9
+            self._clear_buffer("等待人脸稳定框")
+
     def set_subject(self, subject):
-        self.subject = subject or None
+        if self.subject != (subject or None):
+            self.reset()
+            self.subject = subject or None
 
     def snapshot(self):
         m = self.model_bp()

@@ -82,12 +82,13 @@ def test_ported_models_match_source_outputs():
         np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
 
 
-def test_face_detector_loads_from_unicode_environment():
+def test_no_autonomous_fallback_when_shared_box_is_missing():
     from webapp import vitals
 
-    vitals._HAAR = None
-    assert vitals.face_box_haar(np.zeros((128, 128, 3), dtype=np.uint8)) is None
-    assert not vitals._HAAR.empty()
+    estimator = vitals.VitalsEstimator()
+    estimator.update(np.full((128, 128, 3), 115, np.uint8), 0, face=None)
+    assert not estimator.snapshot()["face"]
+    assert not estimator._b
 
 
 def test_signal_loss_and_new_subject_clear_live_values_but_keep_session_windows(tmp_path, monkeypatch):
@@ -95,14 +96,13 @@ def test_signal_loss_and_new_subject_clear_live_values_but_keep_session_windows(
 
     clock = [100.0]
     monkeypatch.setattr(vitals.time, "perf_counter", lambda: clock[0])
-    monkeypatch.setattr(vitals, "face_box_haar", lambda frame: (0, 0, 128, 128))
     store = vitals.CalibrationStore(path=str(tmp_path / "calibration.json"))
     estimator = vitals.VitalsEstimator(calibration=store)
     estimator.set_subject("subject_a")
     frame = np.full((128, 128, 3), 100, dtype=np.uint8)
     for i in range(240):
         clock[0] = 100.0 + i / 30.0
-        estimator.update(frame, clock[0], ref_spo2=98)
+        estimator.update(frame, clock[0], ref_spo2=98, face=(0, 0, 128, 128))
     before = estimator.snapshot()
     assert before["spo2"] is not None
     assert before["model_sbp"] is not None
@@ -110,7 +110,6 @@ def test_signal_loss_and_new_subject_clear_live_values_but_keep_session_windows(
     assert not before["display"]["held"] and not before["display"]["calibrated"]
     assert estimator.windows_between(100.0, clock[0])
 
-    monkeypatch.setattr(vitals, "face_box_haar", lambda frame: None)
     clock[0] += 2.0
     estimator.update(frame, clock[0])
     after = estimator.snapshot()
@@ -139,13 +138,12 @@ def test_calibration_uses_subjects_own_windows(tmp_path, monkeypatch):
 
     clock = [100.0]
     monkeypatch.setattr(vitals.time, "perf_counter", lambda: clock[0])
-    monkeypatch.setattr(vitals, "face_box_haar", lambda frame: (0, 0, 128, 128))
     estimator = vitals.VitalsEstimator(calibration=vitals.CalibrationStore(path=str(tmp_path / "cal.json")))
     estimator.set_subject("subject_a")
     frame = np.full((128, 128, 3), 110, dtype=np.uint8)
     for i in range(360):
         clock[0] = 100.0 + i / 30.0
-        estimator.update(frame, clock[0])
+        estimator.update(frame, clock[0], face=(0, 0, 128, 128))
     assert estimator.model_bp()[2] >= 5
     entry = estimator.calibrate("subject_a", 120, 80)
     assert entry["model_sbp"] is not None
@@ -163,7 +161,6 @@ def test_calibration_and_reference_api_with_real_estimator(tmp_path, monkeypatch
 
     clock = [100.0]
     monkeypatch.setattr(vitals.time, "perf_counter", lambda: clock[0])
-    monkeypatch.setattr(vitals, "face_box_haar", lambda frame: (0, 0, 128, 128))
     monkeypatch.setattr(vitals, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(vitals, "EVAL_LOG", str(tmp_path / "vitals_reference_log.csv"))
     engine = server.Engine()
@@ -178,7 +175,7 @@ def test_calibration_and_reference_api_with_real_estimator(tmp_path, monkeypatch
     frame = np.full((128, 128, 3), 110, dtype=np.uint8)
     for i in range(360):
         clock[0] = 100.0 + i / 30.0
-        engine.vitals.update(frame, clock[0], ref_spo2=98)
+        engine.vitals.update(frame, clock[0], ref_spo2=98, face=(0, 0, 128, 128))
     result = client.post("/api/vitals/calibrate", json={"subject": "subject_a", "sbp": 120, "dbp": 80})
     assert result.status_code == 200 and result.get_json()["calibration"]["model_sbp"] is not None
     snap = client.get("/api/status").get_json()["vitals"]

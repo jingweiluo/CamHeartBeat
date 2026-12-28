@@ -1,5 +1,5 @@
 # CamHeartBeat Web 平台依赖
-# 传统 POS/CHROM 推理 + 采集，纯 CPU，无需深度学习框架。
+# RetinaFace 和 POS/CHROM 均可在 CPU 运行。
 flask>=3.0
 opencv-python>=4.8,<4.12
 numpy>=1.20
@@ -10,3 +10,4 @@ hidapi>=0.14
 bleak>=0.22
 # 提供 ffmpeg 可执行文件，用于写未压缩 8-bit RGB 的 vid.avi；缺失时回退 MJPG
 imageio-ffmpeg>=0.4
+-r ../../Data_collection/requirements-retinaface.txt

@@ -1,6 +1,6 @@
 """在线 rPPG 推理管线。
 
-复用 base_rppg 的人脸检测 / ROI / POS / CHROM / 频谱估计函数，维护滑动窗口，
+使用座舱平台共享的 RetinaFace 稳定框，复用 POS 和 CHROM，维护滑动窗口，
 按固定间隔估计心率。设计为可插拔：默认 POS/CHROM（纯 CPU，无需训练），
 后续可接入 DeepPhys / FacePhys 等深度模型（见 README）。
 """
@@ -19,35 +19,16 @@ if _PARENT not in sys.path:
 
 import base_rppg as br  # noqa: E402
 
-# OpenCV 4.11 无法加载 2022mar 版 YuNet，默认改用 2023mar（README 已注明）
-_MODELS_DIR = os.path.join(_PARENT, "models")
-DEFAULT_YUNET = os.path.join(_MODELS_DIR, "face_detection_yunet_2023mar.onnx")
-
-
-def _load_detector_safe(detector_kind, yunet_model, frame_size, face_confidence):
-    """加载人脸检测器；YuNet 因 OpenCV 版本等原因失败时兜底到 Haar。"""
-    if detector_kind == "haar":
-        return br.load_haar_detector()
-    try:
-        return br.load_yunet_detector(yunet_model, frame_size, face_confidence)
-    except Exception as exc:  # noqa: BLE001  (cv2.error 不是 RuntimeError)
-        print(f"[pipeline] YuNet 加载失败({exc})，回退到 Haar。")
-        return br.load_haar_detector()
+sys.path.insert(0, os.path.dirname(_PARENT))
+from Data_collection.stable_face import StableFaceDetector
 
 
 class RppgProcessor:
     """维护滑动窗口并在线估计心率（POS + CHROM）。"""
 
-    def __init__(self, detector_kind="yunet", yunet_model=None, frame_size=(640, 480),
-                 face_confidence=0.85, window_seconds=12.0,
-                 estimate_interval=br.ESTIMATE_INTERVAL_S,
-                 detection_interval=br.DETECTION_INTERVAL_S):
-        if yunet_model is None:
-            yunet_model = DEFAULT_YUNET if os.path.exists(DEFAULT_YUNET) else str(br.DEFAULT_YUNET_MODEL)
-        self.detector = _load_detector_safe(detector_kind, yunet_model, frame_size, face_confidence)
+    def __init__(self, window_seconds=12.0, estimate_interval=br.ESTIMATE_INTERVAL_S):
         self.window_seconds = float(window_seconds)
         self.estimate_interval = float(estimate_interval)
-        self.detection_interval = float(detection_interval)
 
         self._lock = threading.Lock()
         self.rgb_history = deque()
@@ -55,11 +36,8 @@ class RppgProcessor:
         self.display_results = br.empty_display_results()
         self.signal_results = br.empty_signal_results()
 
-        self._previous_face = None
         self._displayed_face = None
         self._roi_rects = None
-        self._last_detection = 0.0
-        self._last_face_seen = 0.0
         self._last_estimate = 0.0
         self._last_mean_rgb = None
 
@@ -67,32 +45,15 @@ class RppgProcessor:
         with self._lock:
             self.display_results, self.signal_results = br.clear_signal_state(
                 self.rgb_history, self.time_history)
-            self._previous_face = None
             self._displayed_face = None
             self._roi_rects = None
             self._last_mean_rgb = None
 
-    def update(self, frame_bgr, ts_mono, estimate=True):
-        """处理一帧。返回 (mean_rgb 或 None)，供录制端写真值。"""
+    def update(self, frame_bgr, ts_mono, estimate=True, *, face=None):
         now = ts_mono
-        # 人脸检测（限频）
-        if now - self._last_detection > self.detection_interval:
-            detected = br.detect_face(frame_bgr, self.detector)
-            if detected is not None:
-                self._previous_face = detected
-                self._last_face_seen = now
-            self._last_detection = now
-
-        # 人脸丢失清空
-        if self._previous_face is not None and now - self._last_face_seen > br.FACE_LOST_CLEAR_SECONDS:
-            self._previous_face = None
-            self._displayed_face = None
-            with self._lock:
-                self.display_results, self.signal_results = br.clear_signal_state(
-                    self.rgb_history, self.time_history)
-            self._last_estimate = now
-
-        self._displayed_face = br.smooth_face_box(self._displayed_face, self._previous_face)
+        if self._displayed_face is not None and self._displayed_face != face:
+            self.reset()
+        self._displayed_face = face
         mask, roi_rects = br.roi_mask_for_face(frame_bgr.shape, self._displayed_face)
         self._roi_rects = roi_rects
         mean_rgb = br.mean_rgb(frame_bgr, mask)

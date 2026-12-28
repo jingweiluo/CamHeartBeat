@@ -30,7 +30,13 @@ function renderPreview(status = {}) {
   $("previewPr").textContent = previewNumber(ox.pr);
   $("previewOh1").textContent = previewNumber(oh.hr);
   $("previewHr").textContent = previewNumber(hr.heart_rate, 1);
-  $("previewHrAge").textContent = previewAge(hr, hr.heart_rate);
+  const face = active && status.stable_face;
+  const faceHint = {
+    loading: "正在加载 RetinaFace", searching: "正在检测人脸",
+    confirming: `${face?.roi ? "确认新位置" : "确认人脸稳定"} ${face?.collected}/30 帧`,
+    checking: "正在复查人脸", missing: "未检测到人脸，正在重试",
+  }[face?.state];
+  $("previewHrAge").textContent = face?.error || faceHint || previewAge(hr, hr.heart_rate);
   $("previewResp").textContent = previewNumber(rr.rate, 1);
   const calibrated = vitals.calibrated ?? (vitals.sbp != null && vitals.dbp != null);
   const sbp = vitals.sbp ?? vitals.model_sbp;

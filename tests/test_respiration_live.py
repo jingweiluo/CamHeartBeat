@@ -298,19 +298,17 @@ def test_pos_invalid_calculation_preserves_the_prior_result_and_its_age(monkeypa
     assert result["age_seconds"] == 0
 
 
-def test_respiration_face_signal_drops_on_detection_failure(monkeypatch):
+def test_respiration_omits_background_until_shared_face_is_available():
     from webapp import pipeline
 
-    monkeypatch.setattr(pipeline, "_load_detector_safe", lambda *args: None)
-    detections = iter([(10, 10, 80, 80), None, (10, 10, 80, 80)])
-    monkeypatch.setattr(pipeline.br, "detect_face", lambda *_: next(detections))
-    processor = pipeline.RppgProcessor(detection_interval=0)
+    processor = pipeline.RppgProcessor()
     frame = np.full((100, 100, 3), 100, dtype=np.uint8)
-    assert processor.update(frame, 10, estimate=False) is not None
+    box = (10, 10, 80, 80)
+    assert processor.update(frame, 10, estimate=False, face=box) is not None
     assert processor.respiration_face_detected
-    assert processor.update(frame, 10.4, estimate=False) is not None
+    assert processor.update(frame, 10.4, estimate=False, face=None) is None
     assert not processor.respiration_face_detected
-    assert processor.update(frame, 10.8, estimate=False) is not None
+    assert processor.update(frame, 10.8, estimate=False, face=box) is not None
     assert processor.respiration_face_detected
 
 

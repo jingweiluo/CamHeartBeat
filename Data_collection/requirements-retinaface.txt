@@ -1,0 +1,8 @@
+# September RetinaFace model. The Windows launcher also supports Python 3.12.
+retina-face==0.0.13
+torch>=2.2,<3.0
+h5py>=3.8,<4
+gdown==5.2.0
+tensorflow==2.15.1; python_version < "3.12"
+tensorflow==2.16.2; python_version >= "3.12"
+tf-keras==2.16.0; python_version >= "3.12"

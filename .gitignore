@@ -10,3 +10,5 @@ checkpoints/*
 checkpoints/respiration/*
 !checkpoints/respiration/rrwavenet_pearson_author_fallback_fold4_v1.pt
 !checkpoints/respiration/visual_long_author_fallback_fold4_v1.pt
+/Data_collection/models/.deepface/weights/retinaface.h5
+/Data_collection/models/.deepface/weights/retinaface.h5.*.partial

@@ -20,3 +20,4 @@ pyserial>=3.5,<4.0
 # Provides a bundled ffmpeg executable for rawvideo/bgr24 AVI export.
 # Without it, vid.avi falls back to MJPG if video saving is enabled.
 imageio-ffmpeg>=0.4,<1.0
+-r requirements-retinaface.txt

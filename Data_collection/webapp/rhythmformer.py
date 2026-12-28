@@ -672,7 +672,8 @@ class RhythmFormerHeartEstimator:
                 overlap_w = max(0, min(x + w, right) - max(x, left))
                 overlap_h = max(0, min(y + h, bottom) - max(y, top))
                 coverage = (overlap_w * overlap_h) / max(1.0, float(w * h))
-                if coverage < 0.80:
+                # A confirmed change also matters when the new crop fits inside the old one.
+                if coverage < 0.80 or (hasattr(face, "bounds") and face.bounds != self._box):
                     if self._hrv_started is not None:
                         self._hrv_breaks["face_moved"] += 1
                     if coverage < 0.50:
@@ -690,10 +691,11 @@ class RhythmFormerHeartEstimator:
                     self._last_frame_time = float(timestamp)
             if self._box is None:
                 height, width = frame.shape[:2]
-                self._box = (max(0, int(np.floor(x + w / 2 - w * .75))),
-                             max(0, int(np.floor(y + h / 2 - h * .75))),
-                             min(width, int(np.ceil(x + w / 2 + w * .75))),
-                             min(height, int(np.ceil(y + h / 2 + h * .75))))
+                self._box = face.bounds if hasattr(face, "bounds") else (
+                    max(0, int(np.floor(x + w / 2 - w * .75))),
+                    max(0, int(np.floor(y + h / 2 - h * .75))),
+                    min(width, int(np.ceil(x + w / 2 + w * .75))),
+                    min(height, int(np.ceil(y + h / 2 + h * .75))))
             left, top, right, bottom = self._box
             crop = frame[top:bottom, left:right]
             if crop.size == 0:

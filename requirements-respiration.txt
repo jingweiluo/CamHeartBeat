@@ -10,3 +10,4 @@ timm==0.6.13
 einops>=0.6,<1
 h5py>=3.8,<4
 matplotlib>=3.8,<4
+-r Data_collection/requirements-retinaface.txt

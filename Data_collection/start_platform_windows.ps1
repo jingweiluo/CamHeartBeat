@@ -26,16 +26,12 @@ if (-not $NeedsSetup) {
   $NeedsSetup = (Get-Content -Raw -LiteralPath $Stamp).Trim() -ne $ExpectedHash
 }
 if (-not $NeedsSetup) {
-  # Windows PowerShell treats redirected native stderr as an error record even
-  # when Python succeeds; a dependency may emit a harmless import warning.
-  $SavedErrorAction = $ErrorActionPreference
-  try {
-    $ErrorActionPreference = "Continue"
-    & $PyExe -I -X utf8 -c "import flask,cv2,numpy,scipy,imageio_ffmpeg,hid,bleak,serial,torch,torchvision,timm,einops,neurokit2" 2>$null
-    $NeedsSetup = $LASTEXITCODE -ne 0
-  } finally {
-    $ErrorActionPreference = $SavedErrorAction
-  }
+  # Avoid importing the full inference stack in a second process before each launch.
+  # install_windows.ps1 performs the complete import check after installation.
+  & $PyExe -I -X utf8 -c "from importlib.util import find_spec
+modules = 'flask cv2 numpy scipy imageio_ffmpeg hid bleak serial torch torchvision timm einops neurokit2 retinaface h5py'.split()
+raise SystemExit(any(find_spec(m) is None for m in modules))"
+  $NeedsSetup = $LASTEXITCODE -ne 0
 }
 if ($NeedsSetup) {
   Write-Host "Preparing the project environment. The first run requires Internet access."

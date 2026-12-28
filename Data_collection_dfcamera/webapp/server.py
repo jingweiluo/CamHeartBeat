@@ -24,7 +24,7 @@ if _PARENT not in sys.path:
 import base_rppg as br  # noqa: E402
 from webapp.camera import create_camera, list_cameras, CAMERA_KINDS, CAMERA_KIND_UVC  # noqa: E402
 from webapp.dothinkey import dothinkey_available  # noqa: E402
-from webapp.pipeline import RppgProcessor  # noqa: E402
+from webapp.pipeline import RppgProcessor, StableFaceDetector  # noqa: E402
 from webapp.recorder import SessionRecorder, list_sessions, DEFAULT_ROOT  # noqa: E402
 from webapp.oximeter import OximeterWorker, list_oximeters, hid_available  # noqa: E402
 from webapp.ble_hr import BleHrWorker, scan_hr_devices, ble_available  # noqa: E402
@@ -66,7 +66,7 @@ class Engine:
     # ---- 摄像头 ----
     def start_camera(self, index, width, height, fps, kind=CAMERA_KIND_UVC):
         self.stop_camera()
-        # 摄像头打开（可能阻塞数秒）与 YuNet 模型加载并行，缩短启动时间
+        # 摄像头打开（可能阻塞数秒）与 处理器初始化并行，缩短启动时间
         camera = create_camera(kind=kind, index=index, width=width, height=height, fps=fps)
         cam_exc = []
 
@@ -79,7 +79,8 @@ class Engine:
         opener = threading.Thread(target=_open, name="camera-open", daemon=True)
         opener.start()
         try:
-            processor = RppgProcessor(frame_size=(width, height))
+            processor = RppgProcessor()
+            self.detector = StableFaceDetector()
         except Exception:
             opener.join()
             camera.stop()
@@ -153,13 +154,18 @@ class Engine:
                 time.sleep(0.003)
                 continue
             last_mono = mono_ts
+            try:
+                face = self.detector.detect(frame)
+            except Exception as exc:
+                self._last_error = f"RetinaFace 检测失败 {exc}"
+                face = None
             if self.processor is not None:
-                mean_rgb = self.processor.update(frame, mono_ts, estimate=self.infer_enabled)
+                mean_rgb = self.processor.update(frame, mono_ts, estimate=self.infer_enabled, face=face)
                 self._remember_frame_rgb(camera_frame_id, mean_rgb)
             vitals = self.vitals
             if vitals is not None and self.infer_enabled:
                 try:
-                    vitals.update(frame, mono_ts, ref_spo2=self._oximeter_spo2())
+                    vitals.update(frame, mono_ts, ref_spo2=self._oximeter_spo2(), face=face)
                 except Exception as exc:  # noqa: BLE001  估计异常不能拖垮采集循环
                     self.vitals_error = f"血压/血氧估计异常: {exc}"
             self._encode_preview(frame)
@@ -424,6 +430,9 @@ class Engine:
         return r.get("spo2") if r.get("finger") else None
 
     def set_vitals_subject(self, subject):
+        if self.processor is not None and self.vitals_subject != (_safe_subject(subject) or None):
+            self.detector = StableFaceDetector()
+            self.processor.reset()
         self.vitals_subject = _safe_subject(subject) or None
         if self.vitals is not None:
             self.vitals.set_subject(self.vitals_subject)
@@ -648,6 +657,9 @@ def api_infer():
 def api_reset():
     if engine.processor is not None:
         engine.processor.reset()
+        engine.detector = StableFaceDetector()
+        if engine.vitals is not None:
+            engine.vitals.reset()
     return jsonify({"ok": True})
 
 
@@ -857,6 +869,7 @@ def configure_dtTest_video_fps(fps=30, crf=None):
 
 
 def run(host="127.0.0.1", port=5000, debug=False):
+    StableFaceDetector.warmup()
     result = configure_dtTest_video_fps(30)
     if result and result.get("changed"):
         print(f"[server] 已把 dtTest 录制帧率设为 30fps：{result.get('ini')}")

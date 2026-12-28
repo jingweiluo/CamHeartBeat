@@ -34,15 +34,12 @@ def test_haar_loads_from_unicode_python_path(tmp_path, monkeypatch):
     assert detector["kind"] == "haar" and not detector["model"].empty()
 
 
-def test_offline_video_face_detection_works_from_unicode_python_path(tmp_path, monkeypatch):
+def test_offline_video_rejects_missing_face_in_unicode_path(tmp_path, monkeypatch):
     from respiration.data import _write_frames
+    from Data_collection import stable_face
 
-    model_dir = tmp_path / "中文环境"
-    model_dir.mkdir()
-    source = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-    shutil.copyfile(source, model_dir / source.name)
-    monkeypatch.setattr(cv2.data, "haarcascades", str(model_dir) + os.sep)
-    video = tmp_path / "blank.avi"
+    monkeypatch.setattr(stable_face, "detect_rgb", lambda rgb: {})
+    video = tmp_path / "空白画面.avi"
     writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 30, (128, 128))
     assert writer.isOpened()
     writer.write(np.zeros((128, 128, 3), dtype=np.uint8))

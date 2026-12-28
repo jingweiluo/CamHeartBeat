@@ -49,6 +49,8 @@ class Engine:
         self._preview_lock = threading.Lock()
         self._engine_thread = None
         self._measurement_thread = None
+        self._face_roi = None
+        self._face_status = None
         self._measurement_generation = 0
         self._measurement_min_frame_id = 0
         self._measurement_completed_id = 0
@@ -70,7 +72,8 @@ class Engine:
         self._respiration_control_lock = threading.Lock()
 
     def warmup_models(self):
-        # Load once before the first window fills, outside the camera and UI threads.
+        # Prioritize the first ROI. The other models can load while the window fills.
+        VisualFaceDetector.warmup().result()
         self.rhythmformer.warmup()
         self.respiration_visual.warmup()
         import neurokit2  # noqa: F401
@@ -78,7 +81,7 @@ class Engine:
     # ---- 摄像头 ----
     def start_camera(self, index, width, height, fps):
         self.stop_camera()
-        # 摄像头打开（可能阻塞数秒）与 YuNet 模型加载并行，缩短启动时间
+        # 打开摄像头可能阻塞，保留超时控制。
         camera = CameraWorker(index=index, width=width, height=height, fps=fps)
         cam_exc = []
 
@@ -91,7 +94,7 @@ class Engine:
         opener = threading.Thread(target=_open, name="camera-open", daemon=True)
         opener.start()
         try:
-            processor = RppgProcessor(frame_size=(width, height))
+            processor = RppgProcessor()
         except Exception:
             opener.join()
             camera.stop()
@@ -113,6 +116,7 @@ class Engine:
         self.camera = camera
         self._cfg = {"index": index, "width": width, "height": height, "fps": fps}
         with self._respiration_control_lock:
+            self._face_roi = self._face_status = None
             self._measurement_generation += 1
             self._measurement_min_frame_id = 0
             self._measurement_completed_id = 0
@@ -128,6 +132,7 @@ class Engine:
     def stop_camera(self):
         with self._respiration_control_lock:
             self._running = False
+            self._face_roi = self._face_status = None
             self._measurement_generation += 1
         if self._measurement_thread is not None:
             self._measurement_thread.join(timeout=2.0)
@@ -177,8 +182,9 @@ class Engine:
                 time.sleep(0.003)
                 continue
             last_mono = mono_ts
+            face = self._face_roi
             if processor is not None:
-                mean_rgb = processor.update(frame, mono_ts, estimate=self.infer_enabled)
+                mean_rgb = processor.update(frame, mono_ts, estimate=self.infer_enabled, face=face)
                 if not self._running or self.camera is not camera or self.processor is not processor:
                     break
                 self._remember_frame_rgb(camera_frame_id, mean_rgb)
@@ -186,7 +192,7 @@ class Engine:
                 break
             if self.vitals is not None and self.infer_enabled:
                 try:
-                    self.vitals.update(frame, mono_ts, ref_spo2=self._oximeter_spo2())
+                    self.vitals.update(frame, mono_ts, ref_spo2=self._oximeter_spo2(), face=face)
                     self.vitals_error = None
                 except Exception as exc:  # noqa: BLE001
                     self.vitals_error = f"血压/血氧估计异常: {exc}"
@@ -195,12 +201,14 @@ class Engine:
 
     def _measurement_loop(self, camera, detector):
         last_id = 0
+        stream = self._measurement_generation
         while self._running and self.camera is camera:
             frames = camera.read_since(last_id)
             if not frames:
                 time.sleep(0.003)
                 continue
             for frame, _wall_ts, mono_ts, frame_id in frames:
+                skipped = frame_id != last_id + 1
                 last_id = frame_id
                 with self._respiration_control_lock:
                     if not self._running or self.camera is not camera:
@@ -209,6 +217,11 @@ class Engine:
                         continue
                     generation = self._measurement_generation
                 try:
+                    if stream != generation:
+                        detector.reset()
+                        stream = generation
+                    elif skipped:
+                        detector.interrupt()
                     face = detector.detect(frame)
                     error = None
                 except Exception as exc:  # noqa: BLE001
@@ -219,6 +232,12 @@ class Engine:
                     if (generation != self._measurement_generation or frame_id <= self._measurement_min_frame_id
                             or not self.infer_enabled):
                         continue
+                    if hasattr(self._face_roi, "bounds") and self._face_roi != face:
+                        self.respiration.reset()
+                    self._face_roi = face
+                    self._face_status = dict(roi=face, state=getattr(detector, "state", None),
+                                             collected=getattr(detector, "count", 0),
+                                             error=str(error) if error else None)
                     resp_rgb = None
                     if face is not None:
                         try:
@@ -245,6 +264,9 @@ class Engine:
                     self._measurement_completed_mono = mono_ts
 
     def _invalidate_measurements_locked(self):
+        self._face_roi = self._face_status = None
+        if self.processor is not None:
+            self.processor.reset()
         self._measurement_generation += 1
         camera = self.camera
         self._measurement_min_frame_id = camera.latest_frame_id() if camera is not None and hasattr(camera, "latest_frame_id") else 0
@@ -516,6 +538,7 @@ class Engine:
             "respiration": respiration,
             "respiration_visual": respiration_visual,
             "respiration_rppg": respiration_rppg,
+            "stable_face": self._face_status,
             "rhythmformer": rhythmformer,
         }
         if self.camera is not None:
@@ -617,8 +640,6 @@ def api_infer():
 
 @app.route("/api/reset", methods=["POST"])
 def api_reset():
-    if engine.processor is not None:
-        engine.processor.reset()
     if engine.vitals is not None:
         engine.vitals.reset()
     with engine._respiration_control_lock:

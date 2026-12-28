@@ -193,7 +193,7 @@ def prepare_video(video,output,face_crop=False,source_fps=None):
     return np.load(Path(output)/'frames.npy',mmap_mode='r',allow_pickle=False),dict(
         video=str(video),reported_fps=reported,used_source_fps=fps,decoded_source_frames=count,
         target_fs=30,n_frames=len(target),timing='explicit nominal frame_index/fps assumption',
-        face_crop=bool(face_crop),face_mode='provided crop' if face_crop else 'static first-frame Haar, 1.5x expansion',
+        face_crop=bool(face_crop),face_mode='provided crop' if face_crop else 'RetinaFace stable box, 1.5x, driver lower left',
         sampling='nearest frame resampling',synchronization_verified=False)
 
 

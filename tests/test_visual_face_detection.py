@@ -10,34 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Data_collection"))
 
 
-def test_visual_face_detector_checks_each_frame_and_restores_coordinates(monkeypatch):
-    from webapp import pipeline
+def test_missing_shared_roi_does_not_feed_background_to_visual_estimator():
+    from webapp import respiration
 
-    monkeypatch.setattr(pipeline, "_load_detector_safe", lambda *_: {"kind": "yunet"})
-    seen = []
-
-    def detect(frame, _detector):
-        seen.append(frame.shape[:2])
-        return (40, 25, 60, 80) if frame[0, 0, 0] < 20 else None
-
-    monkeypatch.setattr(pipeline.br, "detect_face", detect)
-    processor = pipeline.RppgProcessor(frame_size=(640, 480))
-    assert hasattr(processor, "detect_visual_face"), "Visual respiration must check each input frame"
-    face = processor.detect_visual_face(np.full((480, 640, 3), 10, dtype=np.uint8))
-    missing = processor.detect_visual_face(np.full((480, 640, 3), 250, dtype=np.uint8))
-    assert face == (80, 50, 120, 160)
-    assert missing is None
-    assert seen == [(240, 320), (240, 320)]
-
-
-def test_repeated_losses_between_heart_detection_checks_do_not_feed_background(monkeypatch):
-    from webapp import pipeline, respiration
-
-    monkeypatch.setattr(pipeline, "_load_detector_safe", lambda *_: {"kind": "yunet"})
-    monkeypatch.setattr(pipeline.br, "detect_face", lambda frame, _detector:
-                        (4, 4, 12, 12) if frame[0, 0, 0] < 20 else None)
-    processor = pipeline.RppgProcessor(frame_size=(24, 24))
-    assert hasattr(processor, "detect_visual_face"), "Visual respiration must check each input frame"
     submitted = threading.Event()
     blue_max = []
     timestamp = 1000.0
@@ -53,7 +28,7 @@ def test_repeated_losses_between_heart_detection_checks_do_not_feed_background(m
         absent = 1 <= i % 110 <= 20
         frame = np.full((24, 24, 3), (250 if absent else 10, i % 256, i // 256), dtype=np.uint8)
         timestamp = 1000 + i / 30
-        estimator.update(frame, processor.detect_visual_face(frame), timestamp)
+        estimator.update(frame, None if absent else (4, 4, 12, 12), timestamp)
         accepted += not absent
         if accepted == respiration.NEURAL_WINDOW_FRAMES + 1:
             break

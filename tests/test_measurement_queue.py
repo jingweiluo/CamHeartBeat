@@ -206,7 +206,7 @@ def test_subject_change_rejects_prechange_queued_and_inflight_frames():
     engine.respiration_visual = SimpleNamespace(update=lambda *_a, **_k: None, reset=lambda: None)
     engine.rhythmformer = SimpleNamespace(update=heart_update, reset=lambda: None)
     engine._running = True
-    measurement = threading.Thread(target=engine._measurement_loop, args=(source, SimpleNamespace(detect=detect)), daemon=True)
+    measurement = threading.Thread(target=engine._measurement_loop, args=(source, SimpleNamespace(detect=detect, reset=lambda: None)), daemon=True)
     try:
         measurement.start()
         assert begun.wait(3)

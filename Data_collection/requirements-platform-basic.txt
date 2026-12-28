@@ -11,3 +11,4 @@ timm==0.6.13
 einops>=0.6,<1.0
 neurokit2==0.2.12
 imageio-ffmpeg>=0.4,<1.0
+-r requirements-retinaface.txt

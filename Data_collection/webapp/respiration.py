@@ -48,7 +48,7 @@ def _visible_face(face, frame_shape):
     height, width = frame_shape[:2]
     if w <= 0 or h <= 0 or x >= width or y >= height or x + w <= 0 or y + h <= 0:
         return None
-    return br.clamp_face_box((x, y, w, h), frame_shape)
+    return face if hasattr(face, "bounds") else br.clamp_face_box((x, y, w, h), frame_shape)
 
 
 class RespirationEstimator:
@@ -349,6 +349,9 @@ class VisualRespirationEstimator:
                 return
             if _reading_expired(self._times, timestamp):
                 self._clear("waiting_face", keep_previous=True)
+            if self._box is not None and hasattr(face, "bounds") and face.bounds != self._box:
+                # Ignore late shared features from before the confirmed crop change.
+                self._clear("collecting")
             self._last_observation_time = float(timestamp)
             if frame is None or frame.size == 0:
                 self._face_missing = True
@@ -368,10 +371,11 @@ class VisualRespirationEstimator:
             x, y, w, h = face
             if self._box is None or _face_coverage(face, self._box) < 0.8:
                 height, width = frame.shape[:2]
-                self._box = (max(0, int(np.floor(x + w / 2 - w * .75))),
-                             max(0, int(np.floor(y + h / 2 - h * .75))),
-                             min(width, int(np.ceil(x + w / 2 + w * .75))),
-                             min(height, int(np.ceil(y + h / 2 + h * .75))))
+                self._box = face.bounds if hasattr(face, "bounds") else (
+                    max(0, int(np.floor(x + w / 2 - w * .75))),
+                    max(0, int(np.floor(y + h / 2 - h * .75))),
+                    min(width, int(np.ceil(x + w / 2 + w * .75))),
+                    min(height, int(np.ceil(y + h / 2 + h * .75))))
             left, top, right, bottom = self._box
             crop = frame[top:bottom, left:right]
             if crop.size == 0:

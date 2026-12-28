@@ -177,21 +177,8 @@ def _frame_count(video):
     return count
 
 
-def _crop_face(frame, box, scale=1.5):
-    """Enlarge detected face by the upstream default, bounded by image edges."""
-    scale = _positive(scale, 'face_scale')
-    x, y, w, h = box
-    left = max(0, int(np.floor(x + w/2 - w*scale/2)))
-    top = max(0, int(np.floor(y + h/2 - h*scale/2)))
-    right = min(frame.shape[1], int(np.ceil(x + w/2 + w*scale/2)))
-    bottom = min(frame.shape[0], int(np.ceil(y + h/2 + h*scale/2)))
-    if right <= left or bottom <= top:
-        raise ValueError('Invalid detected face box')
-    return frame[top:bottom, left:right]
-
-
 def _write_frames(video, directory, source_times, target, face_crop, face_scale=1.5,
-                  face_detection_mode='per_frame'):
+                  face_detection_mode='static'):
     import cv2
     if face_detection_mode not in ('per_frame','static'):
         raise ValueError('face_detection_mode must be per_frame or static')
@@ -199,37 +186,21 @@ def _write_frames(video, directory, source_times, target, face_crop, face_scale=
     selected = np.where(target-source_times[right-1] <= source_times[right]-target, right-1, right)
     frames = np.lib.format.open_memmap(directory/'frames.npy', mode='w+', dtype=np.uint8,
                                        shape=(len(target), 128, 128, 3))
-    detector = None
     if not face_crop:
-        # OpenCV's filename loader can fail on Windows paths containing Chinese characters.
-        cascade = Path(cv2.data.haarcascades) / 'haarcascade_frontalface_default.xml'
-        storage = cv2.FileStorage(cascade.read_text(encoding='utf-8'), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
-        detector = cv2.CascadeClassifier()
-        if not detector.read(storage.getFirstTopLevelNode()):
-            raise ValueError(f'Cannot load Haar cascade: {cascade}')
+        from Data_collection.stable_face import video_box
+        if face_scale != 1.5:
+            raise ValueError("The September RetinaFace crop requires face_scale=1.5")
+        left, top, right, bottom = video_box(video).bounds
     capture = cv2.VideoCapture(str(video))
     source_index = output_index = 0
-    static_box = None
     try:
         while output_index < len(target):
             ok, frame = capture.read()
             if not ok:
                 raise ValueError('Video decode ended before selected frame')
-            if detector is not None and face_detection_mode=='static' and source_index==0:
-                faces=detector.detectMultiScale(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),1.1,4)
-                if len(faces)==0:
-                    raise ValueError('No face detected in first video frame; supply verified face crops')
-                static_box=max(faces,key=lambda b:b[2]*b[3])
             if source_index == selected[output_index]:
-                if detector is not None:
-                    if face_detection_mode=='static':
-                        box=static_box
-                    else:
-                        faces = detector.detectMultiScale(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 1.1, 4)
-                        if len(faces) == 0:
-                            raise ValueError(f'No face detected in selected frame {source_index}; supply verified face crops')
-                        box=max(faces,key=lambda b:b[2]*b[3])
-                    frame = _crop_face(frame, box, face_scale)
+                if not face_crop:
+                    frame = frame[top:bottom, left:right]
                 frame = cv2.cvtColor(cv2.resize(frame, (128,128), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
                 while output_index < len(target) and selected[output_index] == source_index:
                     frames[output_index] = frame
@@ -347,7 +318,7 @@ def prepare_manifest(manifest_path, output_dir, fs=30, seed=42):
         if type(record.get('video_is_face_crop')) is not bool:
             raise ValueError('video_is_face_crop must explicitly be true or false')
         _positive(record.get('face_scale', 1.5), 'face_scale')
-        if record.get('face_detection_mode','per_frame') not in ('per_frame','static'):
+        if record.get('face_detection_mode','static') not in ('per_frame','static'):
             raise ValueError('face_detection_mode must be per_frame or static')
         _positive(record.get('resp_fs'), 'resp_fs')
         if not record.get('video_timestamps') and record.get('video_time_assumption') != 'frame_index/fs':
@@ -378,7 +349,7 @@ def prepare_manifest(manifest_path, output_dir, fs=30, seed=42):
                 source = _path(record[key], base).resolve()
                 stat = source.stat()
                 source_stats[key] = [str(source), stat.st_size, stat.st_mtime_ns]
-        fingerprint = dict(record=record, fs=fs, sources=source_stats, preprocessing_version=4)
+        fingerprint = dict(record=record, fs=fs, sources=source_stats, preprocessing_version=4 if record['video_is_face_crop'] else 5)
         digest = _fingerprint_digest(fingerprint)
         identifier = digest[:16]
         video = _path(record['video'], base)
@@ -400,7 +371,7 @@ def prepare_manifest(manifest_path, output_dir, fs=30, seed=42):
             with tempfile.TemporaryDirectory(prefix='.partial-'+identifier+'-', dir=output_dir) as temporary:
                 stage = Path(temporary)
                 _write_frames(video, stage, vt, target, record['video_is_face_crop'],
-                              record.get('face_scale',1.5),record.get('face_detection_mode','per_frame'))
+                              record.get('face_scale',1.5),record.get('face_detection_mode','static'))
                 np.save(stage/'times.npy', target)
                 for prefix, values in labels.items():
                     np.save(stage/(prefix+'.npy'), values.astype(np.float32))
@@ -428,8 +399,7 @@ def prepare_manifest(manifest_path, output_dir, fs=30, seed=42):
             flags.append('assumed_uniform_video_timing')
         if not record['video_is_face_crop']:
             flags.append('automatic_face_detection_without_tracking')
-            if record.get('face_detection_mode')=='static':
-                flags.append('static_first_video_frame_face_box')
+            flags.append('retinaface_stable_box_20260930_lower_left')
         for prefix in signals:
             if record.get(prefix+'_time_column') is None:
                 flags.append('assumed_uniform_'+prefix+'_timing')
